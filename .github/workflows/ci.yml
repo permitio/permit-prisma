@@ -268,6 +268,10 @@ jobs:
         with:
           fail-on-severity: high
           comment-summary-in-pr: on-failure
+          # The OpenSSF Scorecard check only warns, and it warns about transitive
+          # packages (debug, color-name) that this repository cannot replace.
+          # Advisories, which do fail the job, are what this check is for.
+          show-openssf-scorecard: false
 
   # The one check the main ruleset requires. It fails when a needed job failed,
   # was cancelled or was skipped where it should run, and when the number of
