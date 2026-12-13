@@ -5,15 +5,15 @@ const prisma = new PrismaClient();
 async function main() {
   // Clear existing data first
   console.log('Clearing existing data...');
-  
+
   // Delete all tasks first (due to foreign key constraints)
   await prisma.task.deleteMany({});
   console.log('Cleared all tasks');
-  
+
   // Then delete all projects
   await prisma.project.deleteMany({});
   console.log('Cleared all projects');
-  
+
   console.log('Database cleared, starting to seed new data...');
 
   // Create alpha project

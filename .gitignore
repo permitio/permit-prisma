@@ -1,24 +1,18 @@
-node_modules
-# Keep environment variables out of version control
-.env
-# Dependency directories
 node_modules/
-
 dist/
-
-# dotenv environment variable files
-.env
-
-package-lock.json
+coverage/
 *.tgz
-dev.db
 
-# Jest
-/coverage
-coverage-final.json
-clover.xml
+# Credentials and local environment files. .env.example holds placeholders only.
+.env*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*
 
-# DS Store
+# Local databases of the examples
+*.db
+
 .DS_Store
-echo ".DS_Store" >> .gitignore
-echo "**/.DS_Store" >> .gitignore

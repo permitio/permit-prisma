@@ -1,0 +1,128 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "unicorn", "vitest"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn",
+    "pedantic": "warn",
+    "style": "warn"
+  },
+  // example/ moves to Prisma 7 and this package's ESM entry point in PER-21028, which lints it.
+  "ignorePatterns": ["dist/**", "coverage/**", "node_modules/**", "example/**"],
+  "env": {
+    "builtin": true,
+    "node": true
+  },
+  "rules": {
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+    // This repository's conventions: `_` names an unused binding, single capitals are type
+    // parameters, functions take at most five positional parameters, and type imports are their
+    // own `import type` statements, which verbatimModuleSyntax erases whole.
+    "curly": ["warn", "multi-line"],
+    "func-style": ["warn", "declaration", { "allowArrowFunctions": true }],
+    "id-length": ["warn", { "exceptions": ["_"], "exceptionPatterns": ["^[A-Z]$"] }],
+    "max-params": ["warn", 5],
+    "one-var": ["warn", "never"],
+    "sort-imports": ["warn", { "ignoreCase": true, "ignoreDeclarationSort": true }],
+    "import/consistent-type-specifier-style": ["warn", "prefer-top-level"],
+    "no-duplicate-imports": ["warn", { "allowSeparateTypeImports": true }],
+    // Method signatures keep the parameter bivariance of the public interfaces.
+    "typescript/method-signature-style": "off",
+    // Rules that contradict the package's design. It exports named bindings next to a default
+    // export (the extension factory), runs on Node, and keeps JSON null. A later-assigned `let`
+    // cannot satisfy init-declarations without the `= undefined` that unicorn/no-useless-undefined
+    // rejects.
+    "import/exports-last": "off",
+    "import/group-exports": "off",
+    "import/no-named-export": "off",
+    "import/no-nodejs-modules": "off",
+    "import/prefer-default-export": "off",
+    "init-declarations": "off",
+    "unicorn/no-null": "off",
+    // Preferences this codebase does not follow: literal numbers, conditional expressions, object
+    // keys in reading order, and no size caps on files, functions or statement counts.
+    "max-lines": "off",
+    "max-lines-per-function": "off",
+    "max-statements": "off",
+    "no-magic-numbers": "off",
+    "no-ternary": "off",
+    "sort-keys": "off"
+  },
+  "overrides": [
+    {
+      "files": ["src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [".", "..", "./**", "../**"],
+                "message": "Import through #src/ (package.json imports), not a relative path."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/**/*.test.ts"],
+      "rules": {
+        // toBe(false) asserts the exact boolean; toBeFalsy would also pass 0, "" or null.
+        "vitest/prefer-to-be-falsy": "off",
+        "vitest/prefer-to-be-truthy": "off",
+        // The tests import describe, it, expect and vi from vitest rather than use globals.
+        "vitest/no-importing-vitest-globals": "off",
+        // beforeEach resets the shared Permit SDK mock's default answers.
+        "vitest/no-hooks": "off",
+        // Every assertion is awaited (`await expect(...).rejects`), so none can be skipped.
+        "vitest/prefer-expect-assertions": "off",
+        // describe() titles name the function under test by reference.
+        "vitest/valid-title": ["error", { "allowArguments": true }],
+        // prefer-called-times wants toHaveBeenCalledTimes(1), which prefer-called-once rejects.
+        "vitest/prefer-called-once": "off"
+      }
+    },
+    // .github/scripts/security-slack.ts and its tests are permitio/docs' Slack notifier
+    // (docs#726), copied unchanged but for the repository names in the tests, so a fix lands in
+    // both repositories the same way. docs lints them with ESLint and Prettier; these are the
+    // rules of this config they break. Remove a rule here once both copies pass it.
+    {
+      "files": [".github/scripts/security-slack.ts", ".github/scripts/security-slack.test.ts"],
+      "rules": {
+        "capitalized-comments": "off",
+        "id-length": "off",
+        "import/consistent-type-specifier-style": "off",
+        "import/max-dependencies": "off",
+        "max-classes-per-file": "off",
+        "no-continue": "off",
+        "no-nested-ternary": "off",
+        "no-promise-executor-return": "off",
+        "no-shadow": "off",
+        "no-useless-concat": "off",
+        "prefer-destructuring": "off",
+        "prefer-named-capture-group": "off",
+        "prefer-template": "off",
+        "require-await": "off",
+        "require-unicode-regexp": "off",
+        "sort-imports": "off",
+        "unicorn/consistent-function-scoping": "off",
+        "unicorn/max-nested-calls": "off",
+        "unicorn/no-array-callback-reference": "off",
+        "unicorn/no-array-sort": "off",
+        "unicorn/no-await-expression-member": "off",
+        "unicorn/no-nested-ternary": "off",
+        "unicorn/numeric-separators-style": "off",
+        "unicorn/prefer-number-coercion": "off",
+        "unicorn/prefer-spread": "off",
+        "unicorn/prefer-string-replace-all": "off",
+        "unicorn/prefer-structured-clone": "off",
+        "unicorn/relative-url-style": "off",
+        "unicorn/switch-case-braces": "off",
+        // The notifier's tests run on Node's own test runner (node --test), not vitest.
+        "vitest/no-import-node-test": "off",
+        "vitest/require-hook": "off"
+      }
+    }
+  ]
+}

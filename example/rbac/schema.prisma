@@ -11,7 +11,7 @@ model Document {
   id          String   @id @default(uuid())
   title       String
   content     String
-  ownerId     String   
+  ownerId     String
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
@@ -19,7 +19,7 @@ model Document {
 model Project {
   id        String   @id @default(uuid())
   name      String
-  ownerId   String  
+  ownerId   String
   tasks     Task[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

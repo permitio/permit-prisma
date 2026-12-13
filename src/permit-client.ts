@@ -1,0 +1,249 @@
+import { Permit } from "permitio";
+
+import type { Action, Attributes, Context, Resource, User } from "#src/permission-models.js";
+import type { IPermitClient } from "#src/permit-client-interface.js";
+import type { IPermitConfig } from "#src/permit-config.js";
+import { PermitError } from "#src/errors.js";
+import { logger } from "#src/logger.js";
+
+export type UserPermissions = Awaited<ReturnType<Permit["getUserPermissions"]>>;
+export type ResourceInstance = Awaited<ReturnType<Permit["api"]["resourceInstances"]["create"]>>;
+
+/** A record to filter, with the attributes the PDP evaluates. */
+export interface FilterableResource {
+  type: string;
+  id: unknown;
+  attributes: Attributes;
+}
+
+function describe(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function userKey(user: User): string {
+  return typeof user === "string" ? user : user.key;
+}
+
+export function resourceLabel(resource: Resource): string {
+  if (typeof resource === "string") {
+    return resource;
+  }
+  return resource.key === undefined ? resource.type : `${resource.type}:${resource.key}`;
+}
+
+/** The Permit SDK, wrapped for the extension: checks, permission lookups and resource sync. */
+export class PermitClient implements IPermitClient {
+  private readonly permitInstance: Permit;
+  private readonly config: IPermitConfig;
+  private initialized = false;
+  private initializationPromise: Promise<void> | null;
+
+  constructor(config: IPermitConfig) {
+    this.config = config;
+    this.permitInstance = new Permit({
+      token: config.token,
+      pdp: config.pdp,
+      ...(config.apiUrl === undefined ? {} : { apiUrl: config.apiUrl }),
+      ...(config.debug === true ? { log: { level: "debug" } } : {}),
+      throwOnError: config.throwOnError === true,
+    });
+    this.initializationPromise = this.initialize();
+  }
+
+  /** Checks that the API key works by listing tenants, once, when the client is built. */
+  private async initialize(): Promise<void> {
+    try {
+      await this.permitInstance.api.tenants.list();
+      this.initialized = true;
+      this.debug("Permit SDK initialized successfully");
+    } catch (error) {
+      if (this.config.debug === true) {
+        logger.error(`Failed to initialize SDK: ${errorMessage(error)}`);
+      }
+      this.initialized = false;
+    }
+  }
+
+  private async ensureInitialized(): Promise<void> {
+    if (this.initializationPromise !== null) {
+      await this.initializationPromise;
+      this.initializationPromise = null;
+    }
+    if (!this.initialized) {
+      if (this.config.throwOnError === true) {
+        throw new PermitError("Permit SDK is not properly initialized");
+      }
+      if (this.config.debug === true) {
+        logger.error("[Permit] Operation attempted but SDK is not initialized");
+      }
+    }
+  }
+
+  private debug(message: string): void {
+    if (this.config.debug === true) {
+      logger.info(message);
+    }
+  }
+
+  /**
+   * Asks the PDP whether a user may perform an action on a resource.
+   *
+   * @returns The PDP's answer; `false` when the check fails, unless `throwOnError` is set.
+   * @throws PermitError when the check fails and `throwOnError` is set.
+   */
+  async check(user: User, action: Action, resource: Resource, context?: Context): Promise<boolean> {
+    try {
+      await this.ensureInitialized();
+      this.debug(
+        `[Permit] Checking permission for user=${describe(user)}, action=${action}, ` +
+          `resource=${describe(resource)}`,
+      );
+      const allowed = await this.permitInstance.check(user, action, resource, context);
+      this.debug(`Permission result: ${allowed ? "ALLOWED" : "DENIED"}`);
+      return allowed;
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      const message = `Permission check failed: ${cause.message}`;
+      if (this.config.debug === true) {
+        logger.error(`[Permit] ${message}`);
+      }
+      if (this.config.throwOnError === true) {
+        throw new PermitError(message, { cause });
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Like {@link check}, but throws when the user may not perform the action.
+   *
+   * @throws PermitError when the check denies or fails.
+   */
+  async enforceCheck(
+    user: User,
+    action: Action,
+    resource: Resource,
+    context?: Context,
+  ): Promise<void> {
+    const allowed = await this.check(user, action, resource, context);
+    if (!allowed) {
+      const message = `Permission denied: User ${userKey(user)} is not allowed to ${action} on ${resourceLabel(resource)}`;
+      if (this.config.debug === true) {
+        logger.error(`[Permit] ${message}`);
+      }
+      throw new PermitError(message);
+    }
+  }
+
+  /** Every permission the PDP grants the user, by resource instance and tenant. */
+  getUserPermissions(user: string): Promise<UserPermissions> {
+    return this.permitInstance.getUserPermissions(user);
+  }
+
+  /**
+   * Lists the keys of the instances of a resource type the user may perform an action on.
+   *
+   * @throws when the PDP lookup fails.
+   */
+  async getAllowedResourceIds(user: User, resourceType: string, action: Action): Promise<string[]> {
+    await this.ensureInitialized();
+    const permissions = await this.getUserPermissions(userKey(user));
+    this.debug(`Fetched permissions for ${userKey(user)}: ${JSON.stringify(permissions)}`);
+
+    const allowedKeys: string[] = [];
+    for (const [instance, granted] of Object.entries(permissions)) {
+      const [type, key] = instance.split(":");
+      if (
+        type === resourceType &&
+        key !== undefined &&
+        granted.permissions.includes(`${resourceType}:${action}`)
+      ) {
+        allowedKeys.push(key);
+      }
+    }
+    return allowedKeys;
+  }
+
+  /** Keeps the records the user may perform the action on, with one bulk check. */
+  async filterObjects<T extends FilterableResource>(
+    user: User,
+    action: Action,
+    resources: T[],
+  ): Promise<T[]> {
+    await this.ensureInitialized();
+    const checks = resources.map((resource) => ({
+      user,
+      action,
+      resource: `${resource.type}:${String(resource.id)}`,
+      context: { resourceAttributes: resource.attributes },
+    }));
+    const results = await this.permitInstance.bulkCheck(checks);
+    return resources.filter((_resource, index) => results[index] === true);
+  }
+
+  /** Creates the resource instance in Permit. */
+  async syncResourceInstanceCreate(
+    resourceType: string,
+    resourceKey: string,
+    tenant = "default",
+    attributes: Attributes = {},
+  ): Promise<ResourceInstance> {
+    await this.ensureInitialized();
+    const instance = `${resourceType}:${resourceKey}`;
+    try {
+      const result = await this.permitInstance.api.resourceInstances.create({
+        resource: resourceType,
+        key: resourceKey,
+        tenant,
+        attributes,
+      });
+      this.debug(`Synced resource instance: ${instance} to Permit`);
+      return result;
+    } catch (error) {
+      logger.error(`Failed to sync resource instance ${instance}: ${errorMessage(error)}`);
+      throw error;
+    }
+  }
+
+  /** Replaces the attributes of the resource instance in Permit. */
+  async syncResourceInstanceUpdate(
+    resourceType: string,
+    resourceKey: string,
+    attributes: Attributes = {},
+  ): Promise<ResourceInstance> {
+    await this.ensureInitialized();
+    const instance = `${resourceType}:${resourceKey}`;
+    try {
+      const result = await this.permitInstance.api.resourceInstances.update(instance, {
+        attributes,
+      });
+      this.debug(`Updated resource instance: ${instance} in Permit`);
+      return result;
+    } catch (error) {
+      logger.error(`Failed to update resource instance ${instance}: ${errorMessage(error)}`);
+      throw error;
+    }
+  }
+
+  /** Deletes the resource instance from Permit. */
+  async syncResourceInstanceDelete(resourceType: string, resourceKey: string): Promise<void> {
+    await this.ensureInitialized();
+    const instance = `${resourceType}:${resourceKey}`;
+    try {
+      await this.permitInstance.api.resourceInstances.delete(instance);
+      this.debug(`Deleted resource instance: ${instance} from Permit`);
+    } catch (error) {
+      logger.error(`Failed to delete resource instance ${instance}: ${errorMessage(error)}`);
+      throw error;
+    }
+  }
+
+  /** The underlying Permit SDK client. */
+  getPermitInstance(): Permit {
+    return this.permitInstance;
+  }
+}

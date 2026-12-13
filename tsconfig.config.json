@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true
+  },
+  "include": ["vitest.config.ts", ".github/scripts/**/*.ts"],
+  // The package-check consumer type-checks against the packed build (check-package.sh).
+  "exclude": [".github/scripts/consumer/**"]
+}
