@@ -95,7 +95,7 @@ model File {
 // model Invoice {
 //   id          Int      @id @default(autoincrement())
 //   amount      Float
-//   department  String 
+//   department  String
 //   issuedTo    String
 //   createdAt   DateTime @default(now())
 //   updatedAt   DateTime @updatedAt

@@ -1,8 +1,8 @@
-import { createPermitClientExtension } from "./extension/PermitClientExtension";
-import { PermitExtensionConfig } from "./models/PermitExtensionConfig";
-import { IPermitConfig } from "./types/IPermitConfig";
-import { PermitError } from "./utils/error";
+export type { PermitExtensionConfig } from "#src/extension-config.js";
+export type { IPermitConfig } from "#src/permit-config.js";
+export { PermitError } from "#src/errors.js";
 
-export { PermitExtensionConfig, IPermitConfig, PermitError };
-
-export default createPermitClientExtension;
+export {
+  createPermitClientExtension,
+  createPermitClientExtension as default,
+} from "#src/extension.js";

@@ -18,6 +18,10 @@ Install the package (alongside the prisma client package) from npm:
 npm install @permitio/permit-prisma @prisma/client
 ```
 
+It needs Node.js 22.13 or later and Prisma 6 or 7. The package is ESM; on those Node.js versions
+`require("@permitio/permit-prisma")` loads it too. To work on the extension itself, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Prerequisites
 
 Make sure you have:
@@ -45,12 +49,12 @@ const prisma = new PrismaClient().$extends(
     permitConfig: {
       token: "<YOUR_PERMIT_API_KEY>", // Permit.io API Key (required)
       pdp: "http://localhost:7766", // PDP address (required)
-    }
+    },
     enableAutomaticChecks: true, // Enable automatic checks
     enableResourceSync: true, // Sync resource instances with Permit.io
     enableAttributeSync: true, // Sync resource attributes with Permit.io
     enableDataFiltering: false, // Enable automatic query filtering by permissions
-  })
+  }),
 );
 ```
 
@@ -284,7 +288,7 @@ const prisma = new PrismaClient().$extends(
       pdp: "http://localhost:7766",
     },
     enableAutomaticChecks: true, // Automatically enforce permissions
-  })
+  }),
 );
 
 // Admin user operations
@@ -379,7 +383,7 @@ const prisma = new PrismaClient().$extends(
       pdp: "http://localhost:7766",
     },
     enableAutomaticChecks: true,
-  })
+  }),
 );
 
 // Example: Cardiologist operations
@@ -499,7 +503,7 @@ const prisma = new PrismaClient().$extends(
       pdp: "http://localhost:7766",
     },
     enableAutomaticChecks: true,
-  })
+  }),
 );
 
 // Owner user operations

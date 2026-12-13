@@ -180,7 +180,7 @@
 // //   ];
 
 // //   console.log('Seeding blog data...');
-  
+
 // //   for (const blog of blogs) {
 // //     await prisma.blog.create({
 // //       data: blog
@@ -205,10 +205,10 @@
 
 // // async function main() {
 // //   console.log('Seeding file data...');
-  
+
 // //   // Clear existing data
 // //   await prisma.file.deleteMany({});
-  
+
 // //   // Define test data
 // //   const files = [
 // //     // Public files
@@ -226,7 +226,7 @@
 // //       departmentId: 'hr',
 // //       ownerId: 'employee@example.com'
 // //     },
-    
+
 // //     // Internal files
 // //     {
 // //       title: 'Marketing Strategy',
@@ -242,7 +242,7 @@
 // //       departmentId: 'hr',
 // //       ownerId: 'senior_manager@example.com'
 // //     },
-    
+
 // //     // Confidential files
 // //     {
 // //       title: 'Financial Forecasts',
@@ -259,7 +259,7 @@
 // //       ownerId: 'file_owner@example.com'
 // //     }
 // //   ];
-  
+
 // //   // Insert data
 // //   for (const file of files) {
 // //     await prisma.file.create({
@@ -285,11 +285,11 @@
 
 // // async function main() {
 // //   console.log('Seeding file-folder structure...');
-  
+
 // //   // Clear existing data
 // //   await prisma.file.deleteMany({});
 // //   await prisma.folder.deleteMany({});
-  
+
 // //   // Create folders
 // //   const marketing = await prisma.folder.create({
 // //     data: {
@@ -297,21 +297,21 @@
 // //       name: 'Marketing'
 // //     }
 // //   });
-  
+
 // //   const finance = await prisma.folder.create({
 // //     data: {
 // //       id: 'finance',
 // //       name: 'Finance'
 // //     }
 // //   });
-  
+
 // //   const hr = await prisma.folder.create({
 // //     data: {
 // //       id: 'HR',
 // //       name: 'Human Resources'
 // //     }
 // //   });
-  
+
 // //   const publicFolder = await prisma.folder.create({
 // //     data: {
 // //       id: 'public',
@@ -411,10 +411,10 @@
 
 // // async function main() {
 // //   console.log('Seeding project data for ABAC testing...');
-  
+
 // //   // Clear existing data
 // //   await prisma.project.deleteMany({});
-  
+
 // //   // Create projects with different statuses
 // //   const projects = [
 // //     {
@@ -448,7 +448,7 @@
 // //       status: "completed"
 // //     }
 // //   ];
-  
+
 // //   // Insert projects
 // //   for (const project of projects) {
 // //     await prisma.project.create({
@@ -457,7 +457,7 @@
 // //   }
 
 // //   console.log('✅ Projects seeded successfully!');
-  
+
 // //   // Log the seeded data
 // //   const seededProjects = await prisma.project.findMany();
 // //   console.log(`Created ${seededProjects.length} projects:`);
