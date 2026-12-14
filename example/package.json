@@ -1,44 +1,37 @@
 {
-  "name": "example",
-  "scripts": {
-    "dev": "ts-node --transpile-only index.ts",
-    "db:push:rbac": "prisma db push --schema=./rbac/schema.prisma",
-    "db:push:abac": "prisma db push --schema=./abac/schema.prisma",
-    "db:push:rebac": "prisma db push --schema=./rebac/schema.prisma",
-    "db:push:data-filtering": "prisma db push --schema=./data-filtering/schema.prisma",
-    "seed:rbac": "ts-node rbac/seed.ts",
-    "seed:abac": "ts-node abac/seed.ts",
-    "seed:rebac": "ts-node rebac/seed.ts",
-    "seed:data-filtering": "ts-node data-filtering/seed.ts",
-    "document:rbac": "ts-node rbac/document.ts",
-    "medical-records:abac": "ts-node abac/medical-records.ts",
-    "rebac-folder-file": "ts-node rebac/rebac-folder-file.ts",
-    "rebac-check-permissions": "ts-node rebac/check-permissions.ts",
-    "data-filtering": "ts-node data-filtering/data-filtering.ts",
-    "seed": "ts-node prisma/seed.ts",
-    "blog:rbac": "ts-node rbac/blog.ts",
-    "invoice:abac": "ts-node abac/invoice.ts",
-    "gdpr:abac": "ts-node abac/gdpr.ts",
-    "file:abac": "ts-node abac/file.ts",
-    "project-task:rebac": "ts-node rebac/project-task.ts",
-    "file-folder:rebac": "ts-node rebac/file-folder.ts",
-    "rebac-post-fetch-filter": "ts-node rebac/rebac-post-fetch-filtering.ts",
-    "project-filtering": "ts-node abac/project-filtering.ts",
-    "document-ownership": "ts-node rebac/document-ownership.ts",
-    "patient-medical-record": "ts-node abac/patient-medical-record.ts"
+  "name": "permit-prisma-examples",
+  "private": true,
+  "description": "Runnable examples of @permitio/permit-prisma with Prisma 7 and PostgreSQL.",
+  "type": "module",
+  "imports": {
+    "#generated/*": "./generated/*",
+    "#lib/*": "./lib/*"
   },
-  "prisma": {
-    "seed": "ts-node prisma/seed.ts"
+  "scripts": {
+    "generate": "prisma generate",
+    "db:push": "prisma db push",
+    "seed": "node seed.ts",
+    "rbac": "node rbac-documents.ts",
+    "abac": "node abac-medical-records.ts",
+    "rebac": "node rebac-data-filtering.ts",
+    "field-masking": "node field-masking-orders.ts",
+    "typecheck": "prisma generate && tsc --noEmit"
   },
   "dependencies": {
-    "@prisma/client": "^4.15.0",
-    "dotenv": "^16.5.0",
-    "winston": "^3.17.0"
+    "@permitio/permit-prisma": "file:..",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1"
   },
   "devDependencies": {
-    "@types/node": "^22.14.1",
-    "prisma": "^4.15.0",
-    "ts-node": "^10.9.1",
-    "typescript": "^5.0.0"
+    "@types/node": "26.6.11",
+    "prisma": "7.10.1",
+    "typescript": "7.0.2"
+  },
+  "overrides": {
+    "effect": "3.22.6",
+    "help-me": "5.0.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
   }
 }

@@ -1,3 +1,2 @@
 [files]
-# example/ is rewritten in PER-21028, which brings it back into the checks.
-extend-exclude = ["package-lock.json", ".github/scripts/testdata/", "example/"]
+extend-exclude = ["package-lock.json", ".github/scripts/testdata/", "example/generated/"]

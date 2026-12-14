@@ -131,7 +131,9 @@ export class PermitClient implements IPermitClient {
   ): Promise<void> {
     const allowed = await this.check(user, action, resource, context);
     if (!allowed) {
-      const message = `Permission denied: User ${userKey(user)} is not allowed to ${action} on ${resourceLabel(resource)}`;
+      const who = userKey(user);
+      const target = resourceLabel(resource);
+      const message = `Permission denied: User ${who} is not allowed to ${action} on ${target}`;
       if (this.config.debug === true) {
         logger.error(`[Permit] ${message}`);
       }
@@ -139,9 +141,20 @@ export class PermitClient implements IPermitClient {
     }
   }
 
-  /** Every permission the PDP grants the user, by resource instance and tenant. */
-  getUserPermissions(user: string): Promise<UserPermissions> {
-    return this.permitInstance.getUserPermissions(user);
+  /**
+   * Every permission the PDP grants the user, by resource instance and tenant, narrowed to the
+   * given tenants, resource instances (`type:key`) and resource types when they are given.
+   *
+   * @throws when the PDP lookup fails.
+   */
+  async getUserPermissions(
+    user: string,
+    tenants?: string[],
+    resources?: string[],
+    resourceTypes?: string[],
+  ): Promise<UserPermissions> {
+    await this.ensureInitialized();
+    return this.permitInstance.getUserPermissions(user, tenants, resources, resourceTypes);
   }
 
   /**
@@ -150,7 +163,6 @@ export class PermitClient implements IPermitClient {
    * @throws when the PDP lookup fails.
    */
   async getAllowedResourceIds(user: User, resourceType: string, action: Action): Promise<string[]> {
-    await this.ensureInitialized();
     const permissions = await this.getUserPermissions(userKey(user));
     this.debug(`Fetched permissions for ${userKey(user)}: ${JSON.stringify(permissions)}`);
 

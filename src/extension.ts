@@ -6,6 +6,17 @@ import type { Action, Attributes, Context, Resource, User } from "#src/permissio
 import type { PermitExtensionConfig } from "#src/extension-config.js";
 import type { IPermitClient } from "#src/permit-client-interface.js";
 import { PermitError } from "#src/errors.js";
+import {
+  AGGREGATE_OPERATIONS,
+  aggregatedMaskedFields,
+  collectMaskedInstances,
+  decideFromPermissions,
+  maskResult,
+  readDataModel,
+  RECORD_OPERATIONS,
+  validateFieldMasking,
+} from "#src/field-masking.js";
+import type { MaskingContext } from "#src/field-masking.js";
 import { logger } from "#src/logger.js";
 import {
   createResourceObject,
@@ -13,20 +24,26 @@ import {
   mapModelToResourceType,
   mapOperationToAction,
 } from "#src/prisma-mapping.js";
-import type { QueryArgs, ResourceObject } from "#src/prisma-mapping.js";
+import type { QueryArgs } from "#src/prisma-mapping.js";
+import { UserContext } from "#src/user-context.js";
 
 /** What Prisma passes to a `$allOperations` query extension. */
 export interface OperationParams {
   model: string;
   operation: string;
   args: QueryArgs;
-  query: (args: QueryArgs) => Promise<unknown>;
+  /**
+   * Runs the operation with the given arguments. A method, so Prisma's own `query`, which takes
+   * its stricter argument type, is accepted: the extension only adds a `where` clause.
+   */
+  query(args: QueryArgs): Promise<unknown>;
 }
 
 interface ExtensionState {
   config: PermitExtensionConfig;
   permitClient: PermitClient;
-  currentUser: User | undefined;
+  users: UserContext;
+  masking: MaskingContext | undefined;
 }
 
 function debug(config: PermitExtensionConfig, message: string): void {
@@ -79,31 +96,19 @@ function recordAttributes(result: unknown): Attributes {
   return { ...attributes };
 }
 
+/** Syncs the instance a create, update or delete wrote to Permit, once the write has run. */
 async function syncResource(
-  state: ExtensionState,
-  user: User,
+  config: PermitExtensionConfig,
+  permitClient: PermitClient,
   operation: string,
   resourceType: string,
   result: unknown,
 ): Promise<void> {
-  const { config, permitClient } = state;
   const resourceKey = getResourceIdForSync(result, operation);
   if (resourceKey === null) {
     return;
   }
-  const action = mapOperationToAction(operation);
-  const resource: ResourceObject = { type: resourceType, key: resourceKey };
-  debug(
-    config,
-    `[Permit] Checking ReBAC mutation permission: ${describe(user)} -> ${action} -> ${JSON.stringify(resource)}`,
-  );
-  enforce(
-    config,
-    await permitClient.check(user, action, resource),
-    `ReBAC Permission denied: User ${userKey(user)} is not allowed to perform ${action} ` +
-      `operation on ${resourceType}:${resourceKey} resource`,
-  );
-
+  debug(config, `[Permit] Syncing ${operation} of ${resourceType}:${resourceKey} to Permit`);
   const tenant = config.defaultTenant ?? "default";
   const attributes = recordAttributes(result);
   if (operation === "create") {
@@ -115,10 +120,14 @@ async function syncResource(
   }
 }
 
-/** The `$allOperations` query hook: checks, filters and syncs one Prisma operation. */
-export async function handleOperation(
+/**
+ * Checks one operation as the user before it runs, then runs it, and syncs a write to Permit
+ * after it.
+ */
+async function checkAndRun(
   state: ExtensionState,
   params: OperationParams,
+  user: User | undefined,
 ): Promise<unknown> {
   const { config, permitClient } = state;
   const { model, operation, args, query } = params;
@@ -126,21 +135,22 @@ export async function handleOperation(
     return query(args);
   }
   debug(config, `[Permit] Intercepting ${operation} operation on ${model}`);
-
-  const user = state.currentUser;
-  if (user === undefined) {
-    debug(config, "[Permit] No user provided, skipping permission check");
-    return query(args);
-  }
-  if (config.enableDataFiltering === true && operation === "findMany") {
-    return filterFindMany(state, user, params);
-  }
   if (
     config.excludedModels?.includes(model) === true ||
     config.excludedOperations?.includes(operation) === true
   ) {
     debug(config, `[Permit] Skipping excluded model/operation: ${model}/${operation}`);
     return query(args);
+  }
+
+  if (user === undefined) {
+    throw new PermitError(
+      `No user set for ${operation} on ${model}: query through prisma.$forUser(user) or ` +
+        "inside prisma.$permit.withUser(user, callback), or exclude the model or operation.",
+    );
+  }
+  if (config.enableDataFiltering === true && operation === "findMany") {
+    return filterFindMany(state, user, params);
   }
 
   const action = mapOperationToAction(operation);
@@ -162,86 +172,260 @@ export async function handleOperation(
     (config.enableResourceSync === true || config.enableAttributeSync === true) &&
     ["create", "update", "delete"].includes(operation)
   ) {
-    await syncResource(state, user, operation, resourceType, result);
+    await syncResource(config, permitClient, operation, resourceType, result);
   }
   return result;
+}
+
+function tenantOf(config: PermitExtensionConfig): string {
+  return config.defaultTenant ?? "default";
+}
+
+/**
+ * Refuses an aggregate, groupBy or count that reads a masked field, unless a role in the tenant
+ * grants the field's action on the whole resource type: an aggregate spans records, so a
+ * permission on single records cannot allow it.
+ */
+async function guardAggregate(
+  state: ExtensionState,
+  masking: MaskingContext,
+  { model, operation, args }: OperationParams,
+  user: User | undefined,
+): Promise<void> {
+  const rule = masking.config[model];
+  if (rule === undefined || !AGGREGATE_OPERATIONS.has(operation)) {
+    return;
+  }
+  const fields = aggregatedMaskedFields(args, rule);
+  if (fields.length === 0) {
+    return;
+  }
+  const resourceType = masking.resourceType(model);
+  const denial = (reason: string): PermitError =>
+    new PermitError(
+      `Field masking: ${operation} on ${model} reads the masked field(s) ${fields.join(", ")}, ` +
+        `and ${reason}`,
+    );
+  if (user === undefined) {
+    throw denial("no user is set.");
+  }
+  const tenant = tenantOf(state.config);
+  let permissions: Awaited<ReturnType<PermitClient["getUserPermissions"]>>;
+  try {
+    permissions = await state.permitClient.getUserPermissions(userKey(user), [tenant], undefined, [
+      resourceType,
+    ]);
+  } catch (error) {
+    throw new PermitError(
+      `Field masking: could not look up ${userKey(user)}'s permissions for ${operation} on ` +
+        `${model}, so it is refused.`,
+      { cause: error },
+    );
+  }
+  const decide = decideFromPermissions(permissions, tenant);
+  const denied = fields.filter((field) => {
+    const action = rule.fields[field];
+    return action === undefined || !decide(resourceType, undefined, action);
+  });
+  if (denied.length > 0) {
+    throw denial(
+      `user ${userKey(user)} has no role in tenant ${tenant} that grants ` +
+        `${denied.map((field) => `${resourceType}:${String(rule.fields[field])}`).join(", ")}.`,
+    );
+  }
+}
+
+/**
+ * Masks the fields the user may not read in a query result, nested relations included, with one
+ * `getUserPermissions` call for the records in it. When there is no user, or the lookup fails,
+ * every masked field is masked.
+ */
+async function maskFields(
+  state: ExtensionState,
+  masking: MaskingContext,
+  { model, operation }: OperationParams,
+  { user, result }: { user: User | undefined; result: unknown },
+): Promise<unknown> {
+  if (!RECORD_OPERATIONS.has(operation)) {
+    return result;
+  }
+  const instances = collectMaskedInstances(result, model, masking);
+  if (instances.resourceTypes.size === 0) {
+    return result;
+  }
+  const tenant = tenantOf(state.config);
+  let permissions: Awaited<ReturnType<PermitClient["getUserPermissions"]>> | undefined;
+  if (user === undefined) {
+    logger.warn(`[Permit] Field masking: no user set for ${operation} on ${model}; masking all.`);
+  } else {
+    try {
+      permissions = await state.permitClient.getUserPermissions(
+        userKey(user),
+        [tenant],
+        [...instances.resourceKeys],
+        [...instances.resourceTypes],
+      );
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      logger.warn(
+        `[Permit] Field masking: permission lookup for ${userKey(user)} failed, masking all ` +
+          `masked fields of ${operation} on ${model}: ${reason}`,
+      );
+    }
+  }
+  return maskResult(result, model, masking, decideFromPermissions(permissions, tenant));
+}
+
+/**
+ * Checks, filters, syncs and masks one Prisma operation as the user. Both `$forUser` clients
+ * and `withUser` callbacks run their queries through it.
+ */
+async function handleOperation(
+  state: ExtensionState,
+  params: OperationParams,
+  user: User | undefined,
+): Promise<unknown> {
+  const { masking } = state;
+  if (masking !== undefined) {
+    await guardAggregate(state, masking, params, user);
+  }
+  const result = await checkAndRun(state, params, user);
+  return masking === undefined ? result : maskFields(state, masking, params, { user, result });
+}
+
+/**
+ * The query extension that sends every operation through {@link handleOperation}, as the user
+ * `currentUser` returns when the operation starts.
+ */
+function permitQueries(state: ExtensionState, currentUser: () => User | undefined) {
+  return {
+    $allModels: {
+      $allOperations({ model, operation, args, query }: OperationParams) {
+        return handleOperation(state, { model, operation, args, query }, currentUser());
+      },
+    },
+  };
+}
+
+function maskingContext(
+  config: PermitExtensionConfig,
+  client: unknown,
+): MaskingContext | undefined {
+  const { fieldMasking } = config;
+  if (fieldMasking === undefined) {
+    return undefined;
+  }
+  const dataModel = readDataModel(client);
+  validateFieldMasking(fieldMasking, dataModel);
+  return {
+    config: fieldMasking,
+    dataModel,
+    resourceType: (model) => mapModelToResourceType(model, config.resourceTypeMapping),
+  };
 }
 
 /**
  * Builds the Prisma Client extension that checks every query with Permit.
  *
- * @param config - The Permit connection and which checks, filters and syncs to run.
+ * @param config - The Permit connection and which checks, filters, syncs and masks to run.
  * @returns The extension, for `prisma.$extends(...)`.
+ * @throws Error from `$extends` when `fieldMasking` names a model or field the schema lacks.
  */
 export function createPermitClientExtension(config: PermitExtensionConfig) {
   const permitClient = new PermitClient(config.permitConfig);
-  const state: ExtensionState = { config, permitClient, currentUser: undefined };
+  const users = new UserContext();
 
-  return Prisma.defineExtension({
-    name: "permit-prisma",
-    client: {
-      $permit: {
-        client: permitClient,
-        check(user: User, action: Action, resource: Resource, context?: Context): Promise<boolean> {
-          return permitClient.check(user, action, resource, context);
+  return Prisma.defineExtension((client) => {
+    const state: ExtensionState = {
+      config,
+      permitClient,
+      users,
+      masking: maskingContext(config, client),
+    };
+    const extend = (currentUser: () => User | undefined) => {
+      const extended = client.$extends({
+        name: "permit-prisma",
+        client: {
+          /**
+           * A client whose queries, and `$permit` methods, all run as the user, without
+           * AsyncLocalStorage. Its user wins over an enclosing `withUser`.
+           *
+           * @throws PermitError when another extension was applied after this one: the scoped
+           * client is built from the client this extension was applied to, and would lack it.
+           */
+          $forUser<T>(this: T, user: User): T {
+            if ((this as unknown) !== extended) {
+              throw new PermitError(
+                "$forUser() needs the Permit extension applied last: apply other extensions " +
+                  "before createPermitClientExtension(), or start the transaction from the " +
+                  "$forUser() client.",
+              );
+            }
+            return extend(() => user) as T;
+          },
+          $permit: {
+            client: permitClient,
+            check(
+              user: User,
+              action: Action,
+              resource: Resource,
+              context?: Context,
+            ): Promise<boolean> {
+              return permitClient.check(user, action, resource, context);
+            },
+            enforceCheck(
+              user: User,
+              action: Action,
+              resource: Resource,
+              context?: Context,
+            ): Promise<void> {
+              return permitClient.enforceCheck(user, action, resource, context);
+            },
+            /**
+             * Runs the callback, and every query it starts on this client, as the user, and
+             * resolves to its result. Concurrent callbacks each keep their own user. Uses
+             * AsyncLocalStorage (Node.js); await every query inside the callback.
+             */
+            withUser<T>(user: User, callback: () => T | PromiseLike<T>): Promise<T> {
+              return users.run(user, callback);
+            },
+            getPermitClient(): IPermitClient {
+              return permitClient;
+            },
+            getConfig(): PermitExtensionConfig {
+              return config;
+            },
+            getAllowedResourceIds(
+              userId: string,
+              resourceType: string,
+              action: Action,
+            ): Promise<string[]> {
+              return permitClient.getAllowedResourceIds(userId, resourceType, action);
+            },
+            async filterQueryResults<T extends { id: unknown }>(
+              action: Action,
+              resourceType: string,
+              results: T[],
+            ): Promise<T[]> {
+              const user = currentUser();
+              if (user === undefined) {
+                throw new PermitError("No user set for permission filtering");
+              }
+              const resources = results.map((result) => ({
+                type: resourceType,
+                id: result.id,
+                attributes: { ...result },
+                result,
+              })) satisfies (FilterableResource & { result: T })[];
+              const allowed = await permitClient.filterObjects(user, action, resources);
+              return allowed.map((resource) => resource.result);
+            },
+          },
         },
-        enforceCheck(
-          user: User,
-          action: Action,
-          resource: Resource,
-          context?: Context,
-        ): Promise<void> {
-          return permitClient.enforceCheck(user, action, resource, context);
-        },
-        setUser(user: User): { $permitContext: { user: User } } {
-          state.currentUser = user;
-          return { $permitContext: { user } };
-        },
-        getPermitClient(): IPermitClient {
-          return permitClient;
-        },
-        getConfig(): PermitExtensionConfig {
-          return config;
-        },
-        getAllowedResourceIds(
-          userId: string,
-          resourceType: string,
-          action: Action,
-        ): Promise<string[]> {
-          return permitClient.getAllowedResourceIds(userId, resourceType, action);
-        },
-        async filterQueryResults<T extends { id: unknown }>(
-          action: Action,
-          resourceType: string,
-          results: T[],
-        ): Promise<T[]> {
-          const user = state.currentUser;
-          if (user === undefined) {
-            throw new PermitError("No user set for permission filtering");
-          }
-          const resources = results.map((result) => ({
-            type: resourceType,
-            id: result.id,
-            attributes: { ...result },
-            result,
-          })) satisfies (FilterableResource & { result: T })[];
-          const allowed = await permitClient.filterObjects(user, action, resources);
-          return allowed.map((resource) => resource.result);
-        },
-      },
-    },
-    query: {
-      $allModels: {
-        $allOperations({ model, operation, args, query }) {
-          return handleOperation(state, {
-            model,
-            operation,
-            args,
-            // The hook only adds a `where` clause to the arguments Prisma passed in.
-            query: (next) => query(next as typeof args),
-          });
-        },
-      },
-    },
+        query: permitQueries(state, currentUser),
+      });
+      return extended;
+    };
+    return extend(() => users.current());
   });
 }

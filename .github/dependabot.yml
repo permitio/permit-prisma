@@ -5,7 +5,10 @@ updates:
   # a floor (a library leaves the exact version to its users): `increase` raises
   # the floor instead of widening the range. The dev tools are exact versions.
   - package-ecosystem: "npm"
-    directory: "/"
+    # The package, and example/ with its own lockfile.
+    directories:
+      - "/"
+      - "/example"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -59,6 +62,11 @@ updates:
   # The hook revisions in .pre-commit-config.yaml.
   - package-ecosystem: "pre-commit"
     directory: "/"
+    # crate-ci/typos also tags its varcon-core crate (varcon-core-v5.0.8), which
+    # Dependabot takes for a typos release (#5). typos itself is at v1.x.
+    ignore:
+      - dependency-name: "https://github.com/crate-ci/typos"
+        versions: [">= 2.0.0"]
     schedule:
       interval: "weekly"
       day: "monday"

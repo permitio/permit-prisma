@@ -140,7 +140,7 @@ describe(PermitClient, () => {
       await expect(
         client().getAllowedResourceIds({ key: "u1" }, "document", "read"),
       ).resolves.toStrictEqual(["1"]);
-      expect(sdk.getUserPermissions).toHaveBeenCalledWith("u1");
+      expect(sdk.getUserPermissions).toHaveBeenCalledWith("u1", undefined, undefined, undefined);
     });
 
     it("propagates a failed lookup", async () => {

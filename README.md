@@ -111,11 +111,14 @@ Below is a full summary of the configuration options you can pass to `createPerm
 | `resourceTypeMapping`   | No       | `{}` (empty object) | A map of Prisma model names to Permit resource types. Useful when your model names differ from Permit's resource types.                      |
 | `excludedModels`        | No       | `[]`                | List of model names to skip from automatic permission checks.                                                                                |
 | `excludedOperations`    | No       | `[]`                | List of operations to skip from automatic permission checks (e.g., `['createMany']`).                                                        |
+| `fieldMasking`          | No       | _None_ (off)        | Per model, the fields to mask and the Permit action that allows reading each one. See [Field Masking](#field-masking).                       |
 
 ### Notes
 
 - At a minimum, `permitConfig.token` and `permitConfig.pdp` are required to use the extension.
 - `enableAutomaticChecks` must be set to `true` for `enableResourceSync`, `enableAttributeSync` and `enableDataFiltering` to work.
+- With `enableResourceSync` or `enableAttributeSync`, a `create`, `update` or `delete` is
+  checked before it runs, and the instance is synced to Permit after it.
 - Permit.io works with a "first to allow" model, meaning if a user is granted permission by any policy type (RBAC, ABAC, or ReBAC), the action will be permitted.
 
 **Example configurations for different scenarios:**
@@ -150,6 +153,95 @@ createPermitClientExtension({
   enableDataFiltering: true,
 });
 ```
+
+## Migrating from 0.0.x to 0.1.0
+
+- **`setUser()` is removed.** It set one user for every request on the client, so concurrent
+  requests could be checked as each other's user. In a server, replace `prisma.$permit.setUser(u)`
+  followed by queries on `prisma` with queries on `prisma.$forUser(u)`; in a middleware, wrap
+  the rest of the request in `prisma.$permit.withUser(u, next)`. In a script, keep a
+  `const db = prisma.$forUser(u)` and query through it.
+- **A query with no user fails** with `PermitError` when `enableAutomaticChecks` is on, unless
+  its model or operation is excluded. It used to run unchecked.
+- **Resource sync checks before the write.** With `enableResourceSync` or `enableAttributeSync`,
+  a `create`, `update` or `delete` is checked before it runs and not again after it.
+- **ESM only, Node.js 22.13 or later** (`engines`). `import` works as before. `require()` needs
+  Node.js 22.13 or later, which loads ES modules with it; Node.js 20 reached end of life in
+  April 2026.
+- **Only the package root is exported** (`exports`). Deep imports into `dist/` no longer
+  resolve: import from `@permitio/permit-prisma`.
+- **`createPermitClientExtension` is also a named export**, next to the default export.
+
+## Field Masking
+
+Field masking hides the fields a user may not read in the records a query returns, while the
+rest of each record stays visible. It is off unless you set `fieldMasking`:
+
+```ts
+const prisma = new PrismaClient({ adapter }).$extends(
+  createPermitClientExtension({
+    permitConfig: { token: process.env.PERMIT_API_KEY, pdp: "http://localhost:7766" },
+    enableAutomaticChecks: true,
+    fieldMasking: {
+      // Model name: { fields: { field: Permit action } }
+      Order: { fields: { price: "read_price", discount: "read_discount" } },
+      LineItem: { fields: { unitCost: "read_cost" }, strategy: "omit" },
+    },
+  }),
+);
+
+const orders = await prisma
+  .$forUser("sales@example.com")
+  .order.findMany({ include: { items: true } });
+// [{ id: 1, number: "SO-1001", price: 1200, discount: null, items: [{ id: 11, sku: "WIDGET" }] }]
+```
+
+Per model:
+
+| Key         | Default  | Description                                                                          |
+| ----------- | -------- | ------------------------------------------------------------------------------------ |
+| `fields`    | required | Each masked field and the action on the model's resource type that allows reading it |
+| `strategy`  | `"mask"` | `"mask"` replaces the value with `maskValue`; `"omit"` removes the field             |
+| `maskValue` | `null`   | The value of a masked field with the `"mask"` strategy                               |
+
+A user may read a field when a role in the tenant (`defaultTenant`) grants the action on the
+resource type, as in RBAC, or a permission on that record grants it, as with ReBAC instance
+roles. Define each action (`read_price`, ...) on the resource in Permit.
+
+How it works:
+
+- It runs after the query, and after the row filtering of `enableDataFiltering`.
+- It makes **one** `getUserPermissions` call per query, for all the records in the result, not
+  one per record or field.
+- It covers every operation that returns records: `findUnique`, `findFirst`, `findMany` (and
+  their `OrThrow` forms), `create`, `createManyAndReturn`, `update`, `updateManyAndReturn`,
+  `upsert` and `delete`. A write returns its record masked too.
+- It masks nested records from `include` and `select`, by their own model's rule, at any depth.
+- It fails closed: with no user, or when the permission lookup fails, every masked field is
+  masked, and the extension logs a warning.
+- It applies to excluded models too: `fieldMasking` names the models it covers.
+- A model, field or empty action that the schema doesn't have makes `$extends` throw, so a typo
+  can't leave a field unmasked. Only scalar fields can be masked.
+- Record permissions need the record's `id`: select `id` when you `select` a masked model's
+  fields, or only roles in the tenant count for it.
+
+Aggregates: an `aggregate`, `groupBy` or `count` that reads a masked field (in `_sum`, `_avg`,
+`_min`, `_max`, `_count`, `select`, `by`, `having` or `orderBy`) runs only when a role in the
+tenant grants the field's action on the whole resource type. An aggregate spans records, so a
+permission on single records can't allow it. Otherwise it throws `PermitError`, as it does when
+the permission lookup fails. Aggregates that read no masked field run as usual.
+
+What masking does not cover:
+
+- `where`, `orderBy` and `cursor` on a masked field still work in record queries, so a user
+  can learn about a masked value by filtering or sorting on it. Exclude those fields from your
+  API's filter and sort options.
+- Raw queries (`$queryRaw`, `$executeRaw`) bypass the extension.
+- The Node.js SDK's `getUserPermissions` does not ask the PDP for ABAC-derived permissions on
+  single records, so a field action granted only through an ABAC condition on the record is
+  masked.
+
+`example/field-masking-orders.ts` is a runnable example.
 
 ## Access Control Models
 
@@ -199,56 +291,56 @@ This extension supports three access control models from Permit.io:
 
 ### Setting the Active User
 
-Before performing any operations with the extension, you need to identify which user is making the request. This is a critical step as all permission checks and data filtering will be based on this user context.
+Every check, filter and mask runs as a user. Give each request its own user in one of two ways.
 
-In a typical web application, you'd set the user context at the beginning of a request handler after authenticating the user:
+`prisma.$forUser(user)` returns a client whose queries all run as that user. It doesn't use
+AsyncLocalStorage:
 
 ```ts
 // Express.js example
 app.get("/documents", async (req, res) => {
-  // Set the user context from your authentication system
-  prisma.$permit.setUser(req.user.id);
-
-  // All subsequent Prisma operations will respect this user's permissions
-  const documents = await prisma.document.findMany();
-
-  // documents will only contain what this user is allowed to access
-  res.json(documents);
+  const db = prisma.$forUser(req.user.id);
+  res.json(await db.document.findMany());
 });
 ```
 
-You can set the user in different ways depending on your access control model:
+`prisma.$permit.withUser(user, callback)` runs every query the callback starts on `prisma` as
+that user, and resolves to the callback's result. It uses AsyncLocalStorage (Node.js), so it
+suits a middleware that sets the user for the rest of a request:
 
 ```ts
-// Simple user identifier (for RBAC)
-prisma.$permit.setUser("user@example.com");
+app.use((req, res, next) => {
+  void prisma.$permit.withUser(req.user.id, async () => next());
+});
+```
 
-// User with attributes (for ABAC)
-prisma.$permit.setUser({
+Concurrent requests on one Prisma client keep their own users with either. With `withUser`,
+await every query inside the callback: a Prisma query only runs when it is awaited, and one that
+is awaited after the callback has returned runs outside it.
+
+A user is a key, or a key with attributes for ABAC:
+
+```ts
+const db = prisma.$forUser({
   key: "user@example.com",
   attributes: { department: "engineering", clearance: "high" },
 });
-
-// For ReBAC, you typically just need the user ID
-// The relationships are established via resource instances in Permit
-prisma.$permit.setUser("user@example.com");
-// Then when you create/update resources, include relationship fields:
-await prisma.document.create({
-  data: {
-    title: "Document Title",
-    content: "Content",
-    ownerId: "user@example.com", // This establishes the relationship
-  },
-});
 ```
 
-**Important Notes:**
+**With `enableAutomaticChecks` on, a query with no user fails** with `PermitError` ("No user set
+for findMany on Document"), unless its model or operation is excluded.
 
-- The user identifier should match what's configured in your Permit.io system
-- For ReBAC, relationships between users and resources are established through your data model (e.g., ownerId field) and synced to Permit
-- Setting the user is thread-safe - it only affects the current Prisma client instance
-- You should call `setUser` once per request to ensure proper permission enforcement
-- The user context applies to all subsequent operations until you set a different user
+**Notes:**
+
+- The user key must match the user's key in Permit.
+- A `$forUser` client's user wins over an enclosing `withUser`.
+- Apply `createPermitClientExtension` after your other extensions. `$forUser` builds its client
+  from the client the Permit extension was applied to, so it throws on a client extended after
+  it, rather than return a client without those extensions.
+- Start a transaction from the `$forUser` client, `db.$transaction(...)`, so the transaction's
+  queries run as its user.
+- For ReBAC, the relationships between users and resources come from the resource instances and
+  roles in Permit (`enableResourceSync` keeps the instances in sync with your rows).
 
 ### RBAC Example: Document Access Control
 
@@ -278,7 +370,7 @@ Next, create the users and assign roles:
 
 ```ts
 import { PrismaClient } from "@prisma/client";
-import { createPermitClientExtension } from "@permitio/prisma-permit";
+import { createPermitClientExtension } from "@permitio/permit-prisma";
 
 // Configure the extension with RBAC
 const prisma = new PrismaClient().$extends(
@@ -293,11 +385,10 @@ const prisma = new PrismaClient().$extends(
 
 // Admin user operations
 async function adminOperations() {
-  // Set user context for the admin
-  prisma.$permit.setUser("admin@example.com");
+  const db = prisma.$forUser("admin@example.com");
 
   // Admin can create documents (allowed)
-  const doc = await prisma.document.create({
+  const doc = await db.document.create({
     data: {
       title: "New Document",
       content: "Document content",
@@ -306,29 +397,28 @@ async function adminOperations() {
   });
 
   // Admin can read documents (allowed)
-  const docs = await prisma.document.findMany();
+  const docs = await db.document.findMany();
 
   // Admin can update documents (allowed)
-  await prisma.document.update({
+  await db.document.update({
     where: { id: doc.id },
     data: { title: "Updated Title" },
   });
 
   // Admin can delete documents (allowed)
-  await prisma.document.delete({ where: { id: doc.id } });
+  await db.document.delete({ where: { id: doc.id } });
 }
 
 // Customer user operations
 async function customerOperations() {
-  // Set user context for the customer
-  prisma.$permit.setUser("customer@example.com");
+  const db = prisma.$forUser("customer@example.com");
 
   // Customer can read documents (allowed)
-  const docs = await prisma.document.findMany();
+  const docs = await db.document.findMany();
 
   try {
     // Customer cannot create documents (denied)
-    await prisma.document.create({
+    await db.document.create({
       data: {
         title: "Unauthorized Creation",
         content: "This will fail",
@@ -351,7 +441,7 @@ Intercepts all Prisma operations
 Checks if the current user has permission for the operation
 Allows or denies the operation based on the user's role
 
-For complete implementation, see `examples/rbac/document.ts`.
+For a runnable version, see `example/rbac-documents.ts`.
 
 ### ABAC Example: Medical Records Access Control
 
@@ -373,7 +463,7 @@ First, configure resources and attributes in Permit.io:
 
 ```ts
 import { PrismaClient } from "@prisma/client";
-import { createPermitClientExtension } from "@permitio/prisma-permit";
+import { createPermitClientExtension } from "@permitio/permit-prisma";
 
 // Configure the extension with ABAC
 const prisma = new PrismaClient().$extends(
@@ -388,8 +478,7 @@ const prisma = new PrismaClient().$extends(
 
 // Example: Cardiologist operations
 async function cardiologistOperations() {
-  // Set user with department attribute
-  prisma.$permit.setUser({
+  const db = prisma.$forUser({
     key: "doctor_cardio@example.com",
     attributes: {
       department: "cardiology",
@@ -397,13 +486,13 @@ async function cardiologistOperations() {
   });
 
   // Can access cardiology records (ALLOWED)
-  const cardioRecords = await prisma.medicalRecord.findMany({
+  const cardioRecords = await db.medicalRecord.findMany({
     where: { department: "cardiology" },
   });
 
   // Can update cardiology records (ALLOWED)
   if (cardioRecords.length > 0) {
-    await prisma.medicalRecord.update({
+    await db.medicalRecord.update({
       where: { id: cardioRecords[0].id },
       data: {
         content: "Updated by cardiologist",
@@ -414,7 +503,7 @@ async function cardiologistOperations() {
 
   // Cannot access oncology records (DENIED)
   try {
-    await prisma.medicalRecord.findMany({
+    await db.medicalRecord.findMany({
       where: { department: "oncology" },
     });
   } catch (error) {
@@ -424,8 +513,7 @@ async function cardiologistOperations() {
 
 // Example: Oncologist operations
 async function oncologistOperations() {
-  // Set user with department attribute
-  prisma.$permit.setUser({
+  const db = prisma.$forUser({
     key: "doctor_onco@example.com",
     attributes: {
       department: "oncology",
@@ -433,13 +521,13 @@ async function oncologistOperations() {
   });
 
   // Can access oncology records (ALLOWED)
-  const oncoRecords = await prisma.medicalRecord.findMany({
+  const oncoRecords = await db.medicalRecord.findMany({
     where: { department: "oncology" },
   });
 
   // Cannot access cardiology records (DENIED)
   try {
-    await prisma.medicalRecord.findMany({
+    await db.medicalRecord.findMany({
       where: { department: "cardiology" },
     });
   } catch (error) {
@@ -450,10 +538,10 @@ async function oncologistOperations() {
 
 #### 3. Key Points for ABAC
 
-- User context must include attributes (use `setUser` with an `attributes` object).
+- The user must include attributes (pass `$forUser` or `withUser` a user with an `attributes` object).
 - Resources must have corresponding attributes for policy evaluation.
 - When updating records, include all attributes used in permission decisions.
-- For a complete implementation, refer to `examples/abac/medical-records.ts`.
+- For a runnable version, see `example/abac-medical-records.ts`.
 
 ### ReBAC Example: File and Folder Permission Hierarchy
 
@@ -508,11 +596,10 @@ const prisma = new PrismaClient().$extends(
 
 // Owner user operations
 async function ownerOperations() {
-  // Set user context for the owner
-  prisma.$permit.setUser("owner_user");
+  const db = prisma.$forUser("owner_user");
 
   // Create a new folder (allowed)
-  const folder = await prisma.folder.create({
+  const folder = await db.folder.create({
     data: {
       name: "Owner's New Folder",
       ownerId: "owner_user",
@@ -520,7 +607,7 @@ async function ownerOperations() {
   });
 
   // Create a file in the folder (allowed)
-  const file = await prisma.file.create({
+  const file = await db.file.create({
     data: {
       name: "Owner's File",
       content: "Content created by owner",
@@ -529,23 +616,22 @@ async function ownerOperations() {
   });
 
   // Update the file (allowed)
-  await prisma.file.update({
+  await db.file.update({
     where: { id: file.id },
     data: { content: "Modified content" },
   });
 
   // Read all files (returns all files the owner can access)
-  const files = await prisma.file.findMany();
+  const files = await db.file.findMany();
 }
 
 // Viewer user operations
 async function viewerOperations() {
-  // Set user context for the viewer
-  prisma.$permit.setUser("viewer_user");
+  const db = prisma.$forUser("viewer_user");
 
   // Try to create a folder (denied)
   try {
-    await prisma.folder.create({
+    await db.folder.create({
       data: {
         name: "Viewer's Folder",
         ownerId: "viewer_user",
@@ -556,16 +642,16 @@ async function viewerOperations() {
   }
 
   // Read a folder (allowed)
-  const folder = await prisma.folder.findUnique({
+  const folder = await db.folder.findUnique({
     where: { id: "folder1" },
   });
 
   // Read files (allowed, returns only files the viewer can access)
-  const files = await prisma.file.findMany();
+  const files = await db.file.findMany();
 
   // Try to update a file (denied)
   try {
-    await prisma.file.update({
+    await db.file.update({
       where: { id: "file1" },
       data: { content: "Attempt to modify" },
     });
@@ -585,4 +671,4 @@ async function viewerOperations() {
 
 The key advantage of ReBAC is that it maps naturally to real-world ownership and access patterns. Users can have different roles on different instances of the same resource type, and permissions flow naturally through relationships.
 
-For a complete implementation with detailed tests, refer to `examples/rebac/rebac-folder-file.ts`.
+For a runnable version with data filtering, see `example/rebac-data-filtering.ts`.
