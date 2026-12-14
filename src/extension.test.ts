@@ -35,6 +35,7 @@ vi.mock(import("permitio"), () => ({
 /** The parts of the extension definition the tests call. */
 interface ExtensionDefinition {
   client: {
+    $forUser(this: unknown, user: User): ExtensionDefinition;
     $permit: {
       check(user: User, action: string, resource: string, context?: object): Promise<boolean>;
       enforceCheck(user: User, action: string, resource: string): Promise<void>;
@@ -42,7 +43,6 @@ interface ExtensionDefinition {
       getConfig(): PermitExtensionConfig;
       getPermitClient(): unknown;
       client: unknown;
-      setUser(user: User): unknown;
       withUser<T>(user: User, callback: () => T | PromiseLike<T>): Promise<T>;
       filterQueryResults<T extends { id: unknown }>(
         action: string,
@@ -54,11 +54,58 @@ interface ExtensionDefinition {
   query: { $allModels: { $allOperations(params: OperationParams): Promise<unknown> } };
 }
 
+/**
+ * A client as the tests drive it: the fake `$extends` returns the definition it is given, so a
+ * definition stands for the client it extends.
+ */
+interface TestClient {
+  $permit: ExtensionDefinition["client"]["$permit"];
+  run: (
+    model: string,
+    operation: string,
+    args?: QueryArgs,
+    result?: unknown,
+    query?: (args: QueryArgs) => Promise<unknown>,
+  ) => Promise<{ result: unknown; query: (args: QueryArgs) => Promise<unknown> }>;
+  /** The `$forUser(user)` client. */
+  forUser(user: User): TestClient;
+  /** Runs each query inside `withUser(user, ...)`. */
+  as(user: User): TestClient["run"];
+}
+
+function testClient(definition: ExtensionDefinition): TestClient {
+  const { $permit } = definition.client;
+  const run: TestClient["run"] = async (
+    model,
+    operation,
+    args = {},
+    result = [],
+    query = vi.fn<(args: QueryArgs) => Promise<unknown>>(() => Promise.resolve(result)),
+  ) => {
+    const returned = await definition.query.$allModels.$allOperations({
+      model,
+      operation,
+      args,
+      query,
+    });
+    return { result: returned, query };
+  };
+  return {
+    $permit,
+    run,
+    forUser: (user) => testClient(definition.client.$forUser.call(definition, user)),
+    as:
+      (user) =>
+      (...args) =>
+        $permit.withUser(user, () => run(...args)),
+  };
+}
+
 function extension(
   options: Omit<PermitExtensionConfig, "permitConfig"> = {},
   debug = false,
   dataModel?: DataModel,
-) {
+): TestClient & { definition: ExtensionDefinition } {
   const factory = createPermitClientExtension({
     permitConfig: { token: "test-token", pdp: "http://localhost:7766", debug },
     enableAutomaticChecks: true,
@@ -68,23 +115,7 @@ function extension(
     _runtimeDataModel?: DataModel | undefined;
   }) => ExtensionDefinition;
   const definition = factory({ $extends: (value) => value, _runtimeDataModel: dataModel });
-  const { $permit } = definition.client;
-  const run = async (
-    model: string,
-    operation: string,
-    args: QueryArgs = {},
-    result: unknown = [],
-    query = vi.fn<(args: QueryArgs) => Promise<unknown>>(() => Promise.resolve(result)),
-  ): Promise<{ result: unknown; query: typeof query }> => {
-    const returned = await definition.query.$allModels.$allOperations({
-      model,
-      operation,
-      args,
-      query,
-    });
-    return { result: returned, query };
-  };
-  return { $permit, run };
+  return { ...testClient(definition), definition };
 }
 
 describe(createPermitClientExtension, () => {
@@ -94,8 +125,8 @@ describe(createPermitClientExtension, () => {
 
   describe("automatic checks", () => {
     it("runs the query unchecked when automatic checks are off", async () => {
-      const { $permit, run } = extension({ enableAutomaticChecks: false });
-      $permit.setUser("u1");
+      const { as } = extension({ enableAutomaticChecks: false });
+      const run = as("u1");
       const { query } = await run("Document", "findMany", { where: { id: "1" } });
 
       expect(query).toHaveBeenCalledWith({ where: { id: "1" } });
@@ -108,8 +139,8 @@ describe(createPermitClientExtension, () => {
 
       await expect(run("Document", "findMany", {}, [], query)).rejects.toThrow(
         new PermitError(
-          "No user set for findMany on Document: call $permit.withUser() or $permit.setUser() " +
-            "before querying, or exclude the model or operation.",
+          "No user set for findMany on Document: query through prisma.$forUser(user) or " +
+            "inside prisma.$permit.withUser(user, callback), or exclude the model or operation.",
         ),
       );
       expect(query).not.toHaveBeenCalled();
@@ -125,8 +156,8 @@ describe(createPermitClientExtension, () => {
     });
 
     it("skips data filtering on an excluded model", async () => {
-      const { $permit, run } = extension({ enableDataFiltering: true, excludedModels: ["Log"] });
-      $permit.setUser("u1");
+      const { as } = extension({ enableDataFiltering: true, excludedModels: ["Log"] });
+      const run = as("u1");
       const { query } = await run("Log", "findMany", { where: { level: "info" } }, [{ id: 1 }]);
 
       expect(query).toHaveBeenCalledWith({ where: { level: "info" } });
@@ -135,7 +166,6 @@ describe(createPermitClientExtension, () => {
 
     it("checks each withUser callback's queries as its own user, concurrently", async () => {
       const { $permit, run } = extension();
-      $permit.setUser("fallback");
       let release: (() => void) | undefined;
       const gate = new Promise<void>((resolve) => {
         release = resolve;
@@ -148,15 +178,14 @@ describe(createPermitClientExtension, () => {
       await second;
       release?.();
       await first;
-      await run("Document", "findMany");
       const users = sdk.check.mock.calls.map(([user]) => user);
 
-      expect(users).toStrictEqual(["bob", "alice", "fallback"]);
+      expect(users).toStrictEqual(["bob", "alice"]);
     });
 
     it("checks the operation's action on the resource before the query", async () => {
-      const { $permit, run } = extension();
-      $permit.setUser("u1");
+      const { as } = extension();
+      const run = as("u1");
       const { result, query } = await run(
         "BlogPost",
         "findUnique",
@@ -175,8 +204,8 @@ describe(createPermitClientExtension, () => {
     });
 
     it("uses the resource type mapping", async () => {
-      const { $permit, run } = extension({ resourceTypeMapping: { BlogPost: "article" } });
-      $permit.setUser("u1");
+      const { as } = extension({ resourceTypeMapping: { BlogPost: "article" } });
+      const run = as("u1");
       await run("BlogPost", "create", { data: { title: "T" } }, {});
 
       expect(sdk.check).toHaveBeenCalledWith(
@@ -189,8 +218,8 @@ describe(createPermitClientExtension, () => {
 
     it("throws a PermitError and skips the query when denied", async () => {
       sdk.check.mockResolvedValueOnce(false);
-      const { $permit, run } = extension();
-      $permit.setUser({ key: "u1", attributes: { role: "viewer" } });
+      const { as } = extension();
+      const run = as({ key: "u1", attributes: { role: "viewer" } });
       const denied = run("Document", "delete", { where: { id: "d1" } });
 
       await expect(denied).rejects.toThrow(
@@ -201,25 +230,100 @@ describe(createPermitClientExtension, () => {
       );
     });
 
-    it("checks as the last user set", async () => {
+    it("checks a nested withUser's queries as the inner user", async () => {
       const { $permit, run } = extension();
-      $permit.setUser("u1");
-      $permit.setUser("u2");
-      await run("Document", "findFirst");
+      await $permit.withUser("outer", async () => {
+        await $permit.withUser("inner", () => run("Document", "findFirst"));
+        await run("Document", "findFirst");
+      });
+      const users = sdk.check.mock.calls.map(([user]) => user);
 
-      expect(sdk.check).toHaveBeenCalledWith("u2", "read", { type: "document" }, undefined);
+      expect(users).toStrictEqual(["inner", "outer"]);
     });
 
     it.each([
       [{ excludedModels: ["AuditLog"] }, "AuditLog", "create"],
       [{ excludedOperations: ["count"] }, "Document", "count"],
     ])("skips the check for %j", async (options, model, operation) => {
-      const { $permit, run } = extension(options);
-      $permit.setUser("u1");
+      const { as } = extension(options);
+      const run = as("u1");
       const { query } = await run(model, operation);
 
       expect(query).toHaveBeenCalledTimes(1);
       expect(sdk.check).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("$forUser clients", () => {
+    it("check every query as their user, with no withUser", async () => {
+      const { forUser } = extension();
+      await forUser("alice").run("Document", "findFirst");
+
+      expect(sdk.check.mock.calls).toStrictEqual([
+        ["alice", "read", { type: "document" }, undefined],
+      ]);
+    });
+
+    it("each keep their own user when their queries interleave", async () => {
+      const { forUser } = extension();
+      const alice = forUser("alice");
+      const bob = forUser("bob");
+      let release: (() => void) | undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const first = (async () => {
+        await gate;
+        return alice.run("Document", "findMany");
+      })();
+      await bob.run("Document", "findMany");
+      release?.();
+      await first;
+      const users = sdk.check.mock.calls.map(([user]) => user);
+
+      expect(users).toStrictEqual(["bob", "alice"]);
+    });
+
+    it("win over an enclosing withUser, inside and outside the client's own withUser", async () => {
+      const { $permit, forUser } = extension();
+      const alice = forUser("alice");
+      await $permit.withUser("outer", async () => {
+        await alice.run("Document", "findFirst");
+        await alice.$permit.withUser("inner", () => alice.run("Document", "findFirst"));
+      });
+      const users = sdk.check.mock.calls.map(([user]) => user);
+
+      expect(users).toStrictEqual(["alice", "alice"]);
+    });
+
+    it("switch to the user of a $forUser call made on them", async () => {
+      const { forUser } = extension();
+      await forUser("alice").forUser("bob").run("Document", "findFirst");
+
+      expect(sdk.check.mock.lastCall?.[0]).toBe("bob");
+    });
+
+    it("filter query results as their user", async () => {
+      sdk.bulkCheck.mockResolvedValueOnce([true]);
+      const { forUser } = extension();
+      await forUser("alice").$permit.filterQueryResults("read", "document", [{ id: 1 }]);
+
+      expect(sdk.bulkCheck.mock.lastCall?.[0]).toStrictEqual([
+        expect.objectContaining({ user: "alice" }),
+      ]);
+    });
+
+    it("are refused on a client extended after the Permit extension", () => {
+      const { definition } = extension();
+      const later = { ...definition };
+
+      expect(() => definition.client.$forUser.call(later, "alice")).toThrow(
+        new PermitError(
+          "$forUser() needs the Permit extension applied last: apply other extensions " +
+            "before createPermitClientExtension(), or start the transaction from the " +
+            "$forUser() client.",
+        ),
+      );
     });
   });
 
@@ -229,8 +333,8 @@ describe(createPermitClientExtension, () => {
         "document:1": { permissions: ["document:read"] },
         "document:2": { permissions: ["document:read"] },
       });
-      const { $permit, run } = extension({ enableDataFiltering: true });
-      $permit.setUser("u1");
+      const { as } = extension({ enableDataFiltering: true });
+      const run = as("u1");
       const { query } = await run("Document", "findMany", { where: { archived: false } });
 
       expect(query).toHaveBeenCalledWith({
@@ -243,8 +347,8 @@ describe(createPermitClientExtension, () => {
       sdk.getUserPermissions.mockResolvedValueOnce({
         "document:1": { permissions: ["document:read"] },
       });
-      const { $permit, run } = extension({ enableDataFiltering: true });
-      $permit.setUser("u1");
+      const { as } = extension({ enableDataFiltering: true });
+      const run = as("u1");
       const { query } = await run("Document", "findMany");
 
       expect(query).toHaveBeenCalledWith({ where: { id: { in: ["1"] } } });
@@ -252,8 +356,8 @@ describe(createPermitClientExtension, () => {
 
     it("returns no rows without querying when nothing is allowed", async () => {
       sdk.getUserPermissions.mockResolvedValueOnce({});
-      const { $permit, run } = extension({ enableDataFiltering: true });
-      $permit.setUser("u1");
+      const { as } = extension({ enableDataFiltering: true });
+      const run = as("u1");
       const { result, query } = await run("Document", "findMany", {}, [{ id: "1" }]);
 
       expect(result).toStrictEqual([]);
@@ -262,8 +366,8 @@ describe(createPermitClientExtension, () => {
 
     it("fails the query when the permission lookup fails", async () => {
       sdk.getUserPermissions.mockRejectedValueOnce(new Error("PDP down"));
-      const { $permit, run } = extension({ enableDataFiltering: true });
-      $permit.setUser("u1");
+      const { as } = extension({ enableDataFiltering: true });
+      const run = as("u1");
 
       await expect(run("Document", "findMany")).rejects.toThrow("PDP down");
     });
@@ -271,16 +375,10 @@ describe(createPermitClientExtension, () => {
 
   describe("resource sync", () => {
     it("creates the instance in the default tenant after a create", async () => {
-      const { $permit, run } = extension({ enableResourceSync: true });
-      $permit.setUser("u1");
+      const { as } = extension({ enableResourceSync: true });
+      const run = as("u1");
       await run("Document", "create", { data: { title: "T" } }, { id: "d1", title: "T" });
 
-      expect(sdk.check.mock.lastCall).toStrictEqual([
-        "u1",
-        "create",
-        { type: "document", key: "d1" },
-        undefined,
-      ]);
       expect(sdk.create).toHaveBeenCalledWith({
         resource: "document",
         key: "d1",
@@ -290,8 +388,8 @@ describe(createPermitClientExtension, () => {
     });
 
     it("syncs the record's attributes field to the configured tenant", async () => {
-      const { $permit, run } = extension({ enableAttributeSync: true, defaultTenant: "t1" });
-      $permit.setUser("u1");
+      const { as } = extension({ enableAttributeSync: true, defaultTenant: "t1" });
+      const run = as("u1");
       await run("Document", "create", {}, { id: "d1", attributes: { level: 2 } });
 
       expect(sdk.create).toHaveBeenCalledWith({
@@ -303,36 +401,56 @@ describe(createPermitClientExtension, () => {
     });
 
     it("updates the instance after an update", async () => {
-      const { $permit, run } = extension({ enableResourceSync: true });
-      $permit.setUser("u1");
+      const { as } = extension({ enableResourceSync: true });
+      const run = as("u1");
       await run("Document", "update", { where: { id: "d1" } }, { id: "d1" });
 
       expect(sdk.update).toHaveBeenCalledWith("document:d1", { attributes: {} });
     });
 
     it("deletes the instance after a delete", async () => {
-      const { $permit, run } = extension({ enableResourceSync: true });
-      $permit.setUser("u1");
+      const { as } = extension({ enableResourceSync: true });
+      const run = as("u1");
       await run("Document", "delete", { where: { id: "d1" } }, { id: "d1" });
 
       expect(sdk.remove).toHaveBeenCalledWith("document:d1");
     });
 
-    it("does not sync when the instance check denies", async () => {
-      sdk.check.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-      const { $permit, run } = extension({ enableResourceSync: true });
-      $permit.setUser("u1");
+    it.each([
+      ["create", { data: { title: "T" } }],
+      ["update", { where: { id: "d1" }, data: { title: "T" } }],
+      ["delete", { where: { id: "d1" } }],
+    ])("checks a %s before the write, and never after it", async (operation, args) => {
+      const events: string[] = [];
+      sdk.check.mockImplementation(() => {
+        events.push("check");
+        return Promise.resolve(true);
+      });
+      const write = vi.fn<(args: QueryArgs) => Promise<unknown>>(() => {
+        events.push("write");
+        return Promise.resolve({ id: "d1" });
+      });
+      const { as } = extension({ enableResourceSync: true });
+      await as("u1")("Document", operation, args, undefined, write);
 
-      await expect(run("Document", "create", {}, { id: "d1" })).rejects.toThrow(
-        "ReBAC Permission denied: User u1 is not allowed to perform create operation on " +
-          "document:d1 resource",
-      );
+      expect(events).toStrictEqual(["check", "write"]);
+    });
+
+    it("neither writes nor syncs when the check denies", async () => {
+      sdk.check.mockResolvedValueOnce(false);
+      const { as } = extension({ enableResourceSync: true });
+      const write = vi.fn<(args: QueryArgs) => Promise<unknown>>();
+
+      await expect(
+        as("u1")("Document", "create", { data: { title: "T" } }, undefined, write),
+      ).rejects.toThrow(PermitError);
+      expect(write).not.toHaveBeenCalled();
       expect(sdk.create).not.toHaveBeenCalled();
     });
 
     it("syncs nothing for a result without an id or another operation", async () => {
-      const { $permit, run } = extension({ enableResourceSync: true });
-      $permit.setUser("u1");
+      const { as } = extension({ enableResourceSync: true });
+      const run = as("u1");
       await run("Document", "create", {}, { title: "no id" });
       await run("Document", "upsert", {}, { id: "d1" });
 
@@ -353,14 +471,18 @@ describe(createPermitClientExtension, () => {
     it("returns the records the user may read", async () => {
       sdk.bulkCheck.mockResolvedValueOnce([false, true]);
       const { $permit } = extension();
-      $permit.setUser("u1");
       const records = [
         { id: 1, title: "a" },
         { id: 2, title: "b" },
       ];
+      const allowed = $permit.withUser("u1", () =>
+        $permit.filterQueryResults("read", "document", records),
+      );
 
-      await expect($permit.filterQueryResults("read", "document", records)).resolves.toStrictEqual([
-        records[1],
+      await expect(allowed).resolves.toStrictEqual([records[1]]);
+      expect(sdk.bulkCheck.mock.lastCall?.[0]).toStrictEqual([
+        expect.objectContaining({ user: "u1" }),
+        expect.objectContaining({ user: "u1" }),
       ]);
     });
   });
@@ -394,34 +516,26 @@ describe(createPermitClientExtension, () => {
       expect($permit.getConfig()).toMatchObject({ defaultTenant: "t1" });
       expect($permit.getPermitClient()).toBe($permit.client);
     });
-
-    it("return the user context from setUser", () => {
-      const { $permit } = extension();
-
-      expect($permit.setUser("u1")).toStrictEqual({ $permitContext: { user: "u1" } });
-    });
   });
 
   describe("debug logging", () => {
     it("logs each step with debug on, and nothing with it off", async () => {
       const info = vi.spyOn(logger, "info").mockReturnValue(logger);
       const quiet = extension({ enableResourceSync: true });
-      quiet.$permit.setUser("u1");
-      await quiet.run("Document", "create", {}, { id: "d1" });
+      await quiet.as("u1")("Document", "create", {}, { id: "d1" });
 
       expect(info).not.toHaveBeenCalled();
 
       const verbose = extension({ enableResourceSync: true, excludedModels: ["Log"] }, true);
       await verbose.run("Log", "findMany");
-      verbose.$permit.setUser("u1");
-      await verbose.run("Document", "create", {}, { id: "d1" });
+      await verbose.as("u1")("Document", "create", {}, { id: "d1" });
       const messages = info.mock.calls.map(([message]) => String(message));
 
       expect(messages).toStrictEqual(
         expect.arrayContaining([
           "[Permit] Intercepting findMany operation on Log",
           "[Permit] Skipping excluded model/operation: Log/findMany",
-          expect.stringContaining("[Permit] Checking ReBAC mutation permission: u1 -> create"),
+          "[Permit] Syncing create of document:d1 to Permit",
         ]),
       );
     });
@@ -467,8 +581,8 @@ describe("field masking", () => {
       "__tenant:default": { permissions: ["line_item:read_cost"] },
       "order:1": { permissions: ["order:read_price"] },
     });
-    const { $permit, run } = shop();
-    $permit.setUser("u1");
+    const { as } = shop();
+    const run = as("u1");
     const orders = [
       { id: 1, price: 10, items: [{ id: 11, unitCost: 4 }] },
       { id: 2, price: 20, items: [{ id: 21, unitCost: 8 }] },
@@ -491,20 +605,42 @@ describe("field masking", () => {
     "masks the record %s returns",
     async (operation) => {
       sdk.getUserPermissions.mockResolvedValueOnce({});
-      const { $permit, run } = shop();
-      $permit.setUser("u1");
+      const { as } = shop();
+      const run = as("u1");
       const { result } = await run("Order", operation, {}, { id: 1, number: "A-1", price: 10 });
 
       expect(result).toStrictEqual({ id: 1, number: "A-1", price: null });
     },
   );
 
+  it.each([
+    ["$forUser", (client: TestClient, user: User) => client.forUser(user).run],
+    ["withUser", (client: TestClient, user: User) => client.as(user)],
+  ])("masks each user's result by their own permissions through %s", async (_api, scope) => {
+    const permissions = new Map<unknown, unknown>([
+      ["manager", { "__tenant:default": { permissions: ["order:read_price"] } }],
+      ["sales", { "__tenant:default": { permissions: [] } }],
+    ]);
+    sdk.getUserPermissions.mockImplementation((user) => Promise.resolve(permissions.get(user)));
+    const client = shop();
+    const orders = [{ id: 1, price: 10 }];
+    const [manager, sales] = await Promise.all([
+      scope(client, "manager")("Order", "findMany", {}, orders),
+      scope(client, "sales")("Order", "findMany", {}, orders),
+    ]);
+
+    expect([manager.result, sales.result]).toStrictEqual([
+      [{ id: 1, price: 10 }],
+      [{ id: 1, price: null }],
+    ]);
+  });
+
   it("masks the records left after data filtering", async () => {
     sdk.getUserPermissions
       .mockResolvedValueOnce({ "order:1": { permissions: ["order:read"] } })
       .mockResolvedValueOnce({});
-    const { $permit, run } = shop({ enableDataFiltering: true });
-    $permit.setUser("u1");
+    const { as } = shop({ enableDataFiltering: true });
+    const run = as("u1");
     const { result, query } = await run("Order", "findMany", {}, [{ id: 1, price: 10 }]);
 
     expect(query).toHaveBeenCalledWith({ where: { id: { in: ["1"] } } });
@@ -514,8 +650,8 @@ describe("field masking", () => {
   it("masks every masked field when the permission lookup fails", async () => {
     const warn = vi.spyOn(logger, "warn").mockReturnValue(logger);
     sdk.getUserPermissions.mockRejectedValueOnce(new Error("PDP down"));
-    const { $permit, run } = shop();
-    $permit.setUser("u1");
+    const { as } = shop();
+    const run = as("u1");
     const { result } = await run(
       "Order",
       "findFirst",
@@ -541,8 +677,8 @@ describe("field masking", () => {
 
   it("masks an excluded model's records too", async () => {
     sdk.getUserPermissions.mockResolvedValueOnce({});
-    const { $permit, run } = shop({ excludedModels: ["Order"] });
-    $permit.setUser("u1");
+    const { as } = shop({ excludedModels: ["Order"] });
+    const run = as("u1");
     const { result } = await run("Order", "findMany", {}, [{ id: 1, price: 10 }]);
 
     expect(result).toStrictEqual([{ id: 1, price: null }]);
@@ -553,8 +689,8 @@ describe("field masking", () => {
     ["createMany", { count: 2 }],
     ["findMany", [{ id: 1, number: "A-1" }]],
   ])("skips the lookup when %s returns no masked field", async (operation, returned) => {
-    const { $permit, run } = shop();
-    $permit.setUser("u1");
+    const { as } = shop();
+    const run = as("u1");
     const { result } = await run("Order", operation, {}, returned);
 
     expect(result).toStrictEqual(returned);
@@ -562,8 +698,8 @@ describe("field masking", () => {
   });
 
   it("leaves results alone without fieldMasking", async () => {
-    const { $permit, run } = extension({}, false, shopModel);
-    $permit.setUser("u1");
+    const { as } = extension({}, false, shopModel);
+    const run = as("u1");
     const { result } = await run("Order", "findMany", {}, [{ id: 1, price: 10 }]);
 
     expect(result).toStrictEqual([{ id: 1, price: 10 }]);
@@ -581,8 +717,8 @@ describe("field masking", () => {
       sdk.getUserPermissions.mockResolvedValueOnce({
         "__tenant:default": { permissions: ["order:read_price"] },
       });
-      const { $permit, run } = shop();
-      $permit.setUser("u1");
+      const { as } = shop();
+      const run = as("u1");
       const { result } = await run(
         "Order",
         "aggregate",
@@ -598,8 +734,8 @@ describe("field masking", () => {
       sdk.getUserPermissions.mockResolvedValueOnce({
         "order:1": { permissions: ["order:read_price"] },
       });
-      const { $permit, run } = shop();
-      $permit.setUser("u1");
+      const { as } = shop();
+      const run = as("u1");
       const query = vi.fn<(args: QueryArgs) => Promise<unknown>>();
 
       await expect(run("Order", "groupBy", { by: ["price"] }, [], query)).rejects.toThrow(
@@ -613,8 +749,8 @@ describe("field masking", () => {
 
     it("refuses an aggregate over a masked field when the lookup fails", async () => {
       sdk.getUserPermissions.mockRejectedValueOnce(new Error("PDP down"));
-      const { $permit, run } = shop();
-      $permit.setUser("u1");
+      const { as } = shop();
+      const run = as("u1");
 
       await expect(run("Order", "aggregate", { _avg: { price: true } })).rejects.toThrow(
         "Field masking: could not look up u1's permissions for aggregate on Order, " +
@@ -631,8 +767,8 @@ describe("field masking", () => {
     });
 
     it("runs an aggregate that reads no masked field without a lookup", async () => {
-      const { $permit, run } = shop();
-      $permit.setUser("u1");
+      const { as } = shop();
+      const run = as("u1");
       const { result } = await run("Order", "count", { where: { number: "A-1" } }, 1);
 
       expect(result).toBe(1);

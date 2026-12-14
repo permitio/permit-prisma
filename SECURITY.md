@@ -71,9 +71,12 @@ they block it, open a regular issue.
   data filtering. It never logs the API key.
 - A permission check that fails (the PDP unreachable, for example) denies the query: the extension
   throws `PermitError`, or the lookup's own error for data filtering.
-- With automatic checks on, a query with no user fails with `PermitError`. In a server, scope the
-  user per request with `$permit.withUser()`: `$permit.setUser()` sets one user for every query
-  of the extended client, on every request.
+- With automatic checks on, a query with no user fails with `PermitError`. Scope the user per
+  request, with a `prisma.$forUser(user)` client or inside `prisma.$permit.withUser(user, ...)`.
+  0.0.x's `setUser()` set one user for every request on the client and is removed.
+- With resource or attribute sync on, a `create`, `update` or `delete` is checked before it
+  runs. Up to 0.0.x the instance was checked again after the write, so a denial there left the
+  write in place.
 - Field masking (`fieldMasking`) fails closed: with no user, or when the permission lookup
   fails, it masks every masked field. It does not stop filtering or sorting on a masked field,
   and raw queries bypass the extension (README.md, Field Masking).

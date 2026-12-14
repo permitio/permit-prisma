@@ -13,28 +13,29 @@ function lazyRead(users: UserContext): PromiseLike<unknown> {
 }
 
 describe(UserContext, () => {
-  it("has no user until one is set", () => {
+  it("has no user outside run", () => {
     expect(new UserContext().current()).toBeUndefined();
   });
 
-  it("returns the default user outside run", () => {
+  it("returns the scoped user inside run, and none after it", async () => {
     const users = new UserContext();
-    users.setDefault("fallback");
-
-    expect(users.current()).toBe("fallback");
-  });
-
-  it("returns the scoped user inside run, over the default", async () => {
-    const users = new UserContext();
-    users.setDefault("fallback");
 
     await expect(users.run("alice", () => users.current())).resolves.toBe("alice");
-    expect(users.current()).toBe("fallback");
+    expect(users.current()).toBeUndefined();
+  });
+
+  it("returns the inner user inside a nested run", async () => {
+    const users = new UserContext();
+    const seen = await users.run("outer", async () => [
+      await users.run("inner", () => users.current()),
+      users.current(),
+    ]);
+
+    expect(seen).toStrictEqual(["inner", "outer"]);
   });
 
   it("runs a lazy result the callback returns as the scoped user", async () => {
     const users = new UserContext();
-    users.setDefault("fallback");
 
     await expect(users.run("alice", () => lazyRead(users))).resolves.toBe("alice");
   });

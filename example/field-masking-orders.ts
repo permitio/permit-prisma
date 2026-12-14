@@ -21,9 +21,9 @@ const prisma = createPermitClient({
 });
 
 for (const user of ["finance@example.com", "sales@example.com", "support@example.com"]) {
-  const orders = await prisma.$permit.withUser(user, () =>
-    prisma.order.findMany({ include: { items: true }, orderBy: { id: "asc" } }),
-  );
+  const orders = await prisma
+    .$forUser(user)
+    .order.findMany({ include: { items: true }, orderBy: { id: "asc" } });
   console.log(`\n${user}:`, JSON.stringify(orders, null, 2));
 }
 

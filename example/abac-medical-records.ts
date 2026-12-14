@@ -8,15 +8,16 @@ import { attempt, createPermitClient } from "#lib/client.ts";
  */
 
 const prisma = createPermitClient({ enableAutomaticChecks: true });
-const doctor = { key: "doctor@example.com", attributes: { department: "cardiology" } };
-
-await prisma.$permit.withUser(doctor, async () => {
-  await attempt("read a cardiology record", () =>
-    prisma.medicalRecord.findFirst({ where: { id: "rec-1", department: "cardiology" } }),
-  );
-  await attempt("read an oncology record", () =>
-    prisma.medicalRecord.findFirst({ where: { id: "rec-2", department: "oncology" } }),
-  );
+const doctor = prisma.$forUser({
+  key: "doctor@example.com",
+  attributes: { department: "cardiology" },
 });
+
+await attempt("read a cardiology record", () =>
+  doctor.medicalRecord.findFirst({ where: { id: "rec-1", department: "cardiology" } }),
+);
+await attempt("read an oncology record", () =>
+  doctor.medicalRecord.findFirst({ where: { id: "rec-2", department: "oncology" } }),
+);
 
 await prisma.$disconnect();

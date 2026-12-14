@@ -111,9 +111,9 @@ describe("field masking against PostgreSQL", () => {
   });
 
   it("leaves every field to a user whose role grants the actions", async () => {
-    const order = await prisma.$permit.withUser("manager", () =>
-      prisma.order.findUnique({ where: { id: 2 }, include: { items: true } }),
-    );
+    const order = await prisma
+      .$forUser("manager")
+      .order.findUnique({ where: { id: 2 }, include: { items: true } });
 
     expect(order).toStrictEqual({
       id: 2,
@@ -148,9 +148,9 @@ describe("field masking against PostgreSQL", () => {
   });
 
   it("masks the record a write returns", async () => {
-    const order = await prisma.$permit.withUser("sales", () =>
-      prisma.order.update({ where: { id: 2 }, data: { number: "SO-2b" } }),
-    );
+    const order = await prisma
+      .$forUser("sales")
+      .order.update({ where: { id: 2 }, data: { number: "SO-2b" } });
 
     expect(order).toStrictEqual({
       id: 2,
@@ -169,18 +169,50 @@ describe("field masking against PostgreSQL", () => {
     expect(order).toStrictEqual({ id: 1, price: null });
   });
 
-  it("keeps concurrent users' masks apart", async () => {
-    const [sales, manager] = await Promise.all([
-      prisma.$permit.withUser("sales", () =>
-        prisma.order.findUnique({ where: { id: 2 }, select: { price: true } }),
-      ),
-      prisma.$permit.withUser("manager", () =>
-        prisma.order.findUnique({ where: { id: 2 }, select: { price: true } }),
-      ),
-    ]);
+  it.each([
+    [
+      "$forUser",
+      (user: string) =>
+        prisma.$forUser(user).order.findUnique({ where: { id: 2 }, select: { price: true } }),
+    ],
+    [
+      "withUser",
+      (user: string) =>
+        prisma.$permit.withUser(user, () =>
+          prisma.order.findUnique({ where: { id: 2 }, select: { price: true } }),
+        ),
+    ],
+  ])("keeps concurrent users' masks apart through %s", async (_api, read) => {
+    const [sales, manager] = await Promise.all([read("sales"), read("manager")]);
 
     expect(sales).toStrictEqual({ price: null });
     expect(manager).toStrictEqual({ price: 80 });
+  });
+
+  it("masks as a $forUser client's user inside an enclosing withUser", async () => {
+    const order = await prisma.$permit.withUser("manager", () =>
+      prisma.$forUser("sales").order.findUnique({ where: { id: 2 }, select: { price: true } }),
+    );
+
+    expect(order).toStrictEqual({ price: null });
+  });
+
+  it("masks inside a transaction started from a $forUser client", async () => {
+    const order = await prisma
+      .$forUser("sales")
+      .$transaction((tx) => tx.order.findUnique({ where: { id: 2 }, select: { price: true } }));
+
+    expect(order).toStrictEqual({ price: null });
+  });
+
+  it("refuses a query with no user", async () => {
+    await expect(prisma.order.findMany()).rejects.toThrow(PermitError);
+  });
+
+  it("refuses $forUser on a client extended after the Permit extension", () => {
+    const later = prisma.$extends({ name: "later" });
+
+    expect(() => later.$forUser("sales")).toThrow(PermitError);
   });
 
   it("runs an aggregate over a masked field for a user whose role grants it", async () => {
