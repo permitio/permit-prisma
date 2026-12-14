@@ -165,10 +165,12 @@ createPermitClientExtension({
   its model or operation is excluded. It used to run unchecked.
 - **Resource sync checks before the write.** With `enableResourceSync` or `enableAttributeSync`,
   a `create`, `update` or `delete` is checked before it runs and not again after it.
-- **ESM only, Node.js 22.13 or later.** `import` works as before, and so does `require()` on
-  those Node.js versions, which load ES modules with it.
-- **Only the package root is exported.** Import from `@permitio/permit-prisma`; paths into
-  `dist/` no longer resolve.
+- **ESM only, Node.js 22.13 or later** (`engines`). `import` works as before. `require()` needs
+  Node.js 22.13 or later, which loads ES modules with it; Node.js 20 reached end of life in
+  April 2026.
+- **Only the package root is exported** (`exports`). Deep imports into `dist/` no longer
+  resolve: import from `@permitio/permit-prisma`.
+- **`createPermitClientExtension` is also a named export**, next to the default export.
 
 ## Field Masking
 
