@@ -18,5 +18,6 @@ has setup, checks and the release process.
 - Dependencies: dev tools at exact versions, runtime dependencies as ranges with a floor, every
   version at least 7 days old (security fixes excepted).
 - Every behaviour change comes with a test that fails without it.
-- `example/` is not linted or type-checked yet (PER-21028 moves it to Prisma 7).
+- `example/` is its own npm project (Prisma 7); the root linters cover it, and CI type-checks it.
+- `npm run test:integration` needs PostgreSQL at `DATABASE_URL` (CONTRIBUTING.md).
 - Never publish to npm by hand: releases go through `.github/workflows/release.yml`.

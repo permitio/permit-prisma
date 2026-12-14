@@ -1,6 +1,6 @@
 {
   "name": "@permitio/permit-prisma",
-  "version": "0.0.3",
+  "version": "0.1.0",
   "description": "Prisma extension for integrating Permit.io authorization (RBAC, ABAC, ReBAC) into your Prisma application.",
   "keywords": [
     "@prisma/client",
@@ -29,7 +29,8 @@
   ],
   "type": "module",
   "imports": {
-    "#src/*": "./dist/*"
+    "#src/*": "./dist/*",
+    "#integration/*": "./test/integration/*"
   },
   "exports": {
     ".": {
@@ -44,18 +45,21 @@
     "lint": "oxlint --deny-warnings",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:integration": "prisma generate --config test/integration/prisma.config.ts && prisma db push --config test/integration/prisma.config.ts && npm run build && tsc -p tsconfig.integration.json && vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
     "permitio": "^2.7.7",
     "winston": "^3.19.0"
   },
   "devDependencies": {
+    "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "@types/node": "26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
+    "prisma": "7.10.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },
@@ -63,6 +67,7 @@
     "@prisma/client": "^6.0.0 || ^7.0.0"
   },
   "overrides": {
+    "effect": "3.22.6",
     "help-me": "5.0.0"
   },
   "engines": {

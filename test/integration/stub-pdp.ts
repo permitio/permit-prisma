@@ -1,0 +1,85 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+/** The permissions the stub's `/user-permissions` returns, by user key. */
+export type PermissionsByUser = Record<string, Record<string, { permissions: string[] }>>;
+
+/** A `/user-permissions` request the stub received. */
+export interface PermissionsRequest {
+  user: { key: string };
+  tenants?: string[];
+  resources?: string[];
+  resource_types?: string[];
+}
+
+export interface StubPdp {
+  url: string;
+  permissionRequests: PermissionsRequest[];
+  close(): Promise<void>;
+}
+
+function readBody(request: NodeJS.ReadableStream): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      resolve(body);
+    });
+    request.on("error", reject);
+  });
+}
+
+/**
+ * Starts an HTTP server that answers the PDP endpoints the Permit SDK calls: `/allowed` allows
+ * every check, and `/user-permissions` returns the user's entry of `permissions`, or a 500 for a
+ * user listed in `failingUsers`. Every other path, the Permit API included, gets a 404.
+ */
+export async function startStubPdp(
+  permissions: PermissionsByUser,
+  failingUsers: readonly string[],
+): Promise<StubPdp> {
+  const permissionRequests: PermissionsRequest[] = [];
+  const server = createServer((request, response) => {
+    void readBody(request).then((body) => {
+      response.setHeader("content-type", "application/json");
+      if (request.method === "POST" && request.url === "/allowed") {
+        response.end(JSON.stringify({ allow: true }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/user-permissions") {
+        const query = JSON.parse(body) as PermissionsRequest;
+        permissionRequests.push(query);
+        if (failingUsers.includes(query.user.key)) {
+          response.statusCode = 500;
+          response.end(JSON.stringify({ detail: "stub PDP failure" }));
+          return;
+        }
+        response.end(JSON.stringify(permissions[query.user.key] ?? {}));
+        return;
+      }
+      response.statusCode = 404;
+      response.end("{}");
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    permissionRequests,
+    close: () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => {
+          if (error === undefined) {
+            resolve();
+          } else {
+            reject(error);
+          }
+        });
+      }),
+  };
+}

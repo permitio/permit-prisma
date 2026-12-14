@@ -16,3 +16,6 @@ credentials*
 *.db
 
 .DS_Store
+
+# The Prisma Client the integration tests generate
+test/integration/generated/

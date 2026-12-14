@@ -111,6 +111,7 @@ Below is a full summary of the configuration options you can pass to `createPerm
 | `resourceTypeMapping`   | No       | `{}` (empty object) | A map of Prisma model names to Permit resource types. Useful when your model names differ from Permit's resource types.                      |
 | `excludedModels`        | No       | `[]`                | List of model names to skip from automatic permission checks.                                                                                |
 | `excludedOperations`    | No       | `[]`                | List of operations to skip from automatic permission checks (e.g., `['createMany']`).                                                        |
+| `fieldMasking`          | No       | _None_ (off)        | Per model, the fields to mask and the Permit action that allows reading each one. See [Field Masking](#field-masking).                       |
 
 ### Notes
 
@@ -150,6 +151,77 @@ createPermitClientExtension({
   enableDataFiltering: true,
 });
 ```
+
+## Field Masking
+
+Field masking hides the fields a user may not read in the records a query returns, while the
+rest of each record stays visible. It is off unless you set `fieldMasking`:
+
+```ts
+const prisma = new PrismaClient({ adapter }).$extends(
+  createPermitClientExtension({
+    permitConfig: { token: process.env.PERMIT_API_KEY, pdp: "http://localhost:7766" },
+    enableAutomaticChecks: true,
+    fieldMasking: {
+      // Model name: { fields: { field: Permit action } }
+      Order: { fields: { price: "read_price", discount: "read_discount" } },
+      LineItem: { fields: { unitCost: "read_cost" }, strategy: "omit" },
+    },
+  }),
+);
+
+const orders = await prisma.$permit.withUser("sales@example.com", () =>
+  prisma.order.findMany({ include: { items: true } }),
+);
+// [{ id: 1, number: "SO-1001", price: 1200, discount: null, items: [{ id: 11, sku: "WIDGET" }] }]
+```
+
+Per model:
+
+| Key         | Default  | Description                                                                          |
+| ----------- | -------- | ------------------------------------------------------------------------------------ |
+| `fields`    | required | Each masked field and the action on the model's resource type that allows reading it |
+| `strategy`  | `"mask"` | `"mask"` replaces the value with `maskValue`; `"omit"` removes the field             |
+| `maskValue` | `null`   | The value of a masked field with the `"mask"` strategy                               |
+
+A user may read a field when a role in the tenant (`defaultTenant`) grants the action on the
+resource type, as in RBAC, or a permission on that record grants it, as with ReBAC instance
+roles. Define each action (`read_price`, ...) on the resource in Permit.
+
+How it works:
+
+- It runs after the query, and after the row filtering of `enableDataFiltering`.
+- It makes **one** `getUserPermissions` call per query, for all the records in the result, not
+  one per record or field.
+- It covers every operation that returns records: `findUnique`, `findFirst`, `findMany` (and
+  their `OrThrow` forms), `create`, `createManyAndReturn`, `update`, `updateManyAndReturn`,
+  `upsert` and `delete`. A write returns its record masked too.
+- It masks nested records from `include` and `select`, by their own model's rule, at any depth.
+- It fails closed: with no user, or when the permission lookup fails, every masked field is
+  masked, and the extension logs a warning.
+- It applies to excluded models too: `fieldMasking` names the models it covers.
+- A model, field or empty action that the schema doesn't have makes `$extends` throw, so a typo
+  can't leave a field unmasked. Only scalar fields can be masked.
+- Record permissions need the record's `id`: select `id` when you `select` a masked model's
+  fields, or only roles in the tenant count for it.
+
+Aggregates: an `aggregate`, `groupBy` or `count` that reads a masked field (in `_sum`, `_avg`,
+`_min`, `_max`, `_count`, `select`, `by`, `having` or `orderBy`) runs only when a role in the
+tenant grants the field's action on the whole resource type. An aggregate spans records, so a
+permission on single records can't allow it. Otherwise it throws `PermitError`, as it does when
+the permission lookup fails. Aggregates that read no masked field run as usual.
+
+What masking does not cover:
+
+- `where`, `orderBy` and `cursor` on a masked field still work in record queries, so a user
+  can learn about a masked value by filtering or sorting on it. Exclude those fields from your
+  API's filter and sort options.
+- Raw queries (`$queryRaw`, `$executeRaw`) bypass the extension.
+- The Node.js SDK's `getUserPermissions` does not ask the PDP for ABAC-derived permissions on
+  single records, so a field action granted only through an ABAC condition on the record is
+  masked.
+
+`example/field-masking-orders.ts` is a runnable example.
 
 ## Access Control Models
 
@@ -199,56 +271,53 @@ This extension supports three access control models from Permit.io:
 
 ### Setting the Active User
 
-Before performing any operations with the extension, you need to identify which user is making the request. This is a critical step as all permission checks and data filtering will be based on this user context.
-
-In a typical web application, you'd set the user context at the beginning of a request handler after authenticating the user:
+Every check, filter and mask runs as a user. In a server, give each request its own user with
+`withUser`: every query the callback runs is checked as that user, and concurrent requests on
+one Prisma client keep their own users. `withUser` resolves to the callback's result.
 
 ```ts
 // Express.js example
 app.get("/documents", async (req, res) => {
-  // Set the user context from your authentication system
-  prisma.$permit.setUser(req.user.id);
-
-  // All subsequent Prisma operations will respect this user's permissions
-  const documents = await prisma.document.findMany();
-
-  // documents will only contain what this user is allowed to access
+  const documents = await prisma.$permit.withUser(req.user.id, () => prisma.document.findMany());
   res.json(documents);
 });
+
+// Or for the rest of a request, from a middleware
+app.use((req, res, next) => {
+  void prisma.$permit.withUser(req.user.id, async () => next());
+});
 ```
 
-You can set the user in different ways depending on your access control model:
+Await every query inside the callback: a Prisma query only runs when it is awaited, and one that
+is awaited after the callback has returned runs outside it.
+
+`setUser` sets a default user for every query that runs outside `withUser`, on every request.
+Use it in scripts, jobs and single-user processes only: in a server, concurrent requests would
+share it.
 
 ```ts
-// Simple user identifier (for RBAC)
-prisma.$permit.setUser("user@example.com");
-
-// User with attributes (for ABAC)
-prisma.$permit.setUser({
-  key: "user@example.com",
-  attributes: { department: "engineering", clearance: "high" },
-});
-
-// For ReBAC, you typically just need the user ID
-// The relationships are established via resource instances in Permit
-prisma.$permit.setUser("user@example.com");
-// Then when you create/update resources, include relationship fields:
-await prisma.document.create({
-  data: {
-    title: "Document Title",
-    content: "Content",
-    ownerId: "user@example.com", // This establishes the relationship
-  },
-});
+prisma.$permit.setUser("job@example.com");
 ```
 
-**Important Notes:**
+A user is a key, or a key with attributes for ABAC:
 
-- The user identifier should match what's configured in your Permit.io system
-- For ReBAC, relationships between users and resources are established through your data model (e.g., ownerId field) and synced to Permit
-- Setting the user is thread-safe - it only affects the current Prisma client instance
-- You should call `setUser` once per request to ensure proper permission enforcement
-- The user context applies to all subsequent operations until you set a different user
+```ts
+await prisma.$permit.withUser(
+  { key: "user@example.com", attributes: { department: "engineering", clearance: "high" } },
+  () => prisma.document.findMany(),
+);
+```
+
+**With `enableAutomaticChecks` on, a query with no user fails** with `PermitError` ("No user set
+for findMany on Document"), unless its model or operation is excluded. Up to 0.0.x such a query
+ran unchecked.
+
+**Notes:**
+
+- The user key must match the user's key in Permit.
+- For ReBAC, the relationships between users and resources come from the resource instances and
+  roles in Permit (`enableResourceSync` keeps the instances in sync with your rows).
+- A user set with `withUser` takes precedence over the one set with `setUser`.
 
 ### RBAC Example: Document Access Control
 
@@ -450,7 +519,7 @@ async function oncologistOperations() {
 
 #### 3. Key Points for ABAC
 
-- User context must include attributes (use `setUser` with an `attributes` object).
+- The user must include attributes (pass `withUser` or `setUser` a user with an `attributes` object).
 - Resources must have corresponding attributes for policy evaluation.
 - When updating records, include all attributes used in permission decisions.
 - For a complete implementation, refer to `examples/abac/medical-records.ts`.

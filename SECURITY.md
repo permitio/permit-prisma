@@ -71,8 +71,12 @@ they block it, open a regular issue.
   data filtering. It never logs the API key.
 - A permission check that fails (the PDP unreachable, for example) denies the query: the extension
   throws `PermitError`, or the lookup's own error for data filtering.
-- With automatic checks on, a query runs unchecked until `$permit.setUser()` has set a user. The
-  user is set for the whole extended client, not per request.
+- With automatic checks on, a query with no user fails with `PermitError`. In a server, scope the
+  user per request with `$permit.withUser()`: `$permit.setUser()` sets one user for every query
+  of the extended client, on every request.
+- Field masking (`fieldMasking`) fails closed: with no user, or when the permission lookup
+  fails, it masks every masked field. It does not stop filtering or sorting on a masked field,
+  and raw queries bypass the extension (README.md, Field Masking).
 
 [trusted]: https://docs.npmjs.com/trusted-publishers
 [provenance]: https://docs.npmjs.com/generating-provenance-statements

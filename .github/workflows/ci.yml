@@ -153,6 +153,80 @@ jobs:
             exit 1
           fi
 
+  # Field masking against PostgreSQL through the built package, with a stub PDP
+  # (test/integration/): `npm run test:integration` generates the Prisma Client,
+  # pushes the schema, builds, type-checks the tests and runs them.
+  integration:
+    name: Integration (PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      # Pinned by digest: postgres:18.6-alpine.
+      postgres:
+        image: postgres@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: permit_prisma
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run the integration tests
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/permit_prisma
+          # Prisma's update notice is not a finding: the version comes from the lockfile.
+          PRISMA_HIDE_UPDATE_MESSAGE: "1"
+        run: npm run test:integration
+
+  # example/ type-checks against the built package with its own lockfile, after
+  # generating its Prisma Client. Running the examples needs a Permit environment.
+  examples:
+    name: Examples
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Build the package
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Type-check the examples
+        working-directory: example
+        env:
+          PRISMA_HIDE_UPDATE_MESSAGE: "1"
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+
   # The package as users get it: build, npm pack, then .github/scripts/
   # check-package.sh checks the tarball's contents, installs it in an empty
   # project, loads it with import and require, and type-checks a strict consumer.
@@ -283,6 +357,8 @@ jobs:
     if: always()
     needs:
       - dependency-review
+      - examples
+      - integration
       - package
       - prek
       - secret-scan
@@ -296,7 +372,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
-          EXPECTED_JOBS: 6
+          EXPECTED_JOBS: 8
         run: |
           if ! results=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<<"$NEEDS"); then
             echo "::error title=CI::Could not read the job results."

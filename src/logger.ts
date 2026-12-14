@@ -17,7 +17,8 @@ export function createLogger(options: LoggerOptions = {}): winston.Logger {
       winston.format.errors({ stack: true }),
       winston.format.printf(({ timestamp, level: entryLevel, message, stack }) => {
         const trace = typeof stack === "string" ? `\n${stack}` : "";
-        return `[${String(timestamp)}] [${service}] [${entryLevel.toUpperCase()}]: ${String(message)}${trace}`;
+        const prefix = `[${String(timestamp)}] [${service}] [${entryLevel.toUpperCase()}]`;
+        return `${prefix}: ${String(message)}${trace}`;
       }),
     ),
     transports: [new winston.transports.Console()],

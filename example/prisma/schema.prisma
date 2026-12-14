@@ -1,128 +1,68 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
+// The models of every example. README.md lists the Permit resources, actions and roles that
+// each one needs.
 
 generator client {
-  provider        = "prisma-client-js"
+  provider            = "prisma-client"
+  output              = "../generated"
+  // Imports end in .ts, so Node runs the generated client without a build step.
+  importFileExtension = "ts"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
-model MedicalRecord {
-  id         String   @id @default(uuid())
-  department String
-  patientId  String
-  content    String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-}
-
-
-model Blog {
-  id        String   @id @default(uuid())
-  title     String
-  content   String
-  published Boolean  @default(false)
-  authorId  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-}
-
-model Project {
-  id        String   @id @default(uuid())
-  name      String
-  status    String   // "draft", "active", or "completed"
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-}
-
+// rbac-documents.ts: roles in the tenant decide who may create, read, update and delete.
 model Document {
-  id        String   @id @default(uuid())
-  title     String
-  content   String
-  ownerId   String   // This field maps to the owner relationship
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id      String @id
+  title   String
+  ownerId String
 }
 
-// model File {
-//   id           String   @id @default(uuid())
-//   title        String
-//   content      String
-//   visibility   String   // "public", "internal", or "confidential"
-//   departmentId String   // For department-matching condition
-//   ownerId      String   // For file ownership condition
-//   createdAt    DateTime @default(now())
-//   updatedAt    DateTime @updatedAt
-// }
+// abac-medical-records.ts: the record's department attribute decides who may read it.
+model MedicalRecord {
+  id         String @id
+  patient    String
+  department String
+  diagnosis  String
+}
 
+// rebac-data-filtering.ts: roles on single folders decide which folders a user sees.
 model Folder {
-  id        String   @id @default(uuid())
-  name      String
-  files     File[]
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id    String @id
+  name  String
+  files File[]
 }
 
 model File {
-  id        String   @id @default(uuid())
-  name      String
-  content   String?
-  folderId  String
-  folder    Folder   @relation(fields: [folderId], references: [id])
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id       String @id
+  name     String
+  folderId String
+  folder   Folder @relation(fields: [folderId], references: [id])
 }
-// model Post {
-//   id        Int      @id @default(autoincrement())
-//   title     String
-//   content   String
-//   visibility String  @default("public")
-//   createdAt DateTime @default(now())
-//   updatedAt DateTime @updatedAt
-// }
 
-// model Document {
-//   id          Int      @id @default(autoincrement())
-//   title       String
-//   content     String
-//   createdAt   DateTime @default(now())
-//   updatedAt   DateTime @updatedAt
-// }
+// field-masking-orders.ts: Permit actions decide who sees an order's price and discount and a
+// line item's unit cost.
+model Customer {
+  id     Int     @id
+  name   String
+  orders Order[]
+}
 
-// model Invoice {
-//   id          Int      @id @default(autoincrement())
-//   amount      Float
-//   department  String
-//   issuedTo    String
-//   createdAt   DateTime @default(now())
-//   updatedAt   DateTime @updatedAt
-// }
+model Order {
+  id         Int        @id
+  number     String
+  price      Int
+  discount   Int
+  customerId Int
+  customer   Customer   @relation(fields: [customerId], references: [id])
+  items      LineItem[]
+}
 
-
-// model Task {
-//   id        String   @id @default(cuid())
-//   title     String
-//   projectId String
-//   createdAt DateTime @default(now())
-//   updatedAt DateTime @updatedAt
-
-//   project   Project  @relation(fields: [projectId], references: [id])
-// }
-
-// model Project {
-//   id        String   @id @default(cuid())
-//   name      String
-//   tasks     Task[]   // one-to-many
-//   createdAt DateTime @default(now())
-//   updatedAt DateTime @updatedAt
-// }
-
-// model GDPRDocument {
-//   id        Int      @id @default(autoincrement())
-//   title     String
-//   content   String
-//   data      String
-// }
+model LineItem {
+  id       Int    @id
+  sku      String
+  unitCost Int
+  orderId  Int
+  order    Order  @relation(fields: [orderId], references: [id])
+}

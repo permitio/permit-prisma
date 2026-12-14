@@ -6,7 +6,7 @@ name: Release
 # commit, the package is built and checked once, and the publish job uploads that
 # exact tarball through npm trusted publishing (OIDC): no npm token is involved,
 # and npm adds a provenance attestation. The publish job runs in the `npm`
-# environment, which waits for an R&D maintainer's approval and accepts only
+# environment, which waits for its required reviewer's approval and accepts only
 # release tags.
 on:
   release:
