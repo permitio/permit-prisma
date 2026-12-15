@@ -169,6 +169,9 @@ createPermitClientExtension({
   `accessControlModel`: a check sends the record's key and attributes whenever the query has them,
   and `enableDataFiltering` needs no model setting. TypeScript reports the old options, but
   JavaScript ignores them, so a leftover `enableAutoSync: true` syncs nothing.
+- **`enableDataFiltering` always filters `findMany`.** It did nothing unless `accessControlModel`
+  was ReBAC. It keeps only records the user has a permission on as resource instances: a user
+  whose role is in the tenant gets an empty list, so turn it off if your roles are all there.
 - **`filterQueryResults()` returns the records you pass it**, not `{ type, id, attributes }`
   objects made from them.
 - **Resource sync checks before the write.** With `enableResourceSync` or `enableAttributeSync`,
