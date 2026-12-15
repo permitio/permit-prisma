@@ -70,6 +70,7 @@ describe("field masking against PostgreSQL", () => {
       ],
     });
     pdp.permissionRequests.length = 0;
+    pdp.bulkRequests.length = 0;
   });
 
   afterAll(async () => {
@@ -106,6 +107,7 @@ describe("field masking against PostgreSQL", () => {
         tenants: ["default"],
         resources: ["order:1", "line_item:11", "order:2", "line_item:21"],
         resource_types: ["order", "line_item"],
+        context: {},
       },
     ]);
   });
@@ -203,6 +205,26 @@ describe("field masking against PostgreSQL", () => {
       .$transaction((tx) => tx.order.findUnique({ where: { id: 2 }, select: { price: true } }));
 
     expect(order).toStrictEqual({ price: null });
+  });
+
+  it("filters records by key, and sends the PDP none of their other fields", async () => {
+    const records = [
+      { id: 1, number: "SO-1", weight: 5n },
+      { id: 2, number: "SO-2", weight: 7n },
+    ];
+    const allowed = await prisma
+      .$forUser("sales")
+      .$permit.filterQueryResults("read_price", "order", records);
+
+    expect(allowed).toStrictEqual([records[0]]);
+    expect(pdp.bulkRequests).toStrictEqual([
+      [1, 2].map((id) => ({
+        user: { key: "sales" },
+        action: "read_price",
+        resource: { type: "order", key: String(id), tenant: "default" },
+        context: {},
+      })),
+    ]);
   });
 
   it("refuses a query with no user", async () => {

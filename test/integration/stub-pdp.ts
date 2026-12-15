@@ -10,11 +10,21 @@ export interface PermissionsRequest {
   tenants?: string[];
   resources?: string[];
   resource_types?: string[];
+  context?: Record<string, unknown>;
+}
+
+/** One check of an `/allowed/bulk` request the stub received. */
+export interface BulkCheck {
+  user: { key: string };
+  action: string;
+  resource: { type: string; key: string; tenant: string };
+  context: Record<string, unknown>;
 }
 
 export interface StubPdp {
   url: string;
   permissionRequests: PermissionsRequest[];
+  bulkRequests: BulkCheck[][];
   close(): Promise<void>;
 }
 
@@ -32,21 +42,35 @@ function readBody(request: NodeJS.ReadableStream): Promise<string> {
   });
 }
 
+function grants(permissions: PermissionsByUser, { user, action, resource }: BulkCheck): boolean {
+  const granted = permissions[user.key]?.[`${resource.type}:${resource.key}`]?.permissions ?? [];
+  return granted.includes(`${resource.type}:${action}`);
+}
+
 /**
  * Starts an HTTP server that answers the PDP endpoints the Permit SDK calls: `/allowed` allows
- * every check, and `/user-permissions` returns the user's entry of `permissions`, or a 500 for a
- * user listed in `failingUsers`. Every other path, the Permit API included, gets a 404.
+ * every check, `/allowed/bulk` allows the checks `permissions` grants on the record, and
+ * `/user-permissions` returns the user's entry of `permissions`, or a 500 for a user listed in
+ * `failingUsers`. Every other path, the Permit API included, gets a 404.
  */
 export async function startStubPdp(
   permissions: PermissionsByUser,
   failingUsers: readonly string[],
 ): Promise<StubPdp> {
   const permissionRequests: PermissionsRequest[] = [];
+  const bulkRequests: BulkCheck[][] = [];
   const server = createServer((request, response) => {
     void readBody(request).then((body) => {
       response.setHeader("content-type", "application/json");
       if (request.method === "POST" && request.url === "/allowed") {
         response.end(JSON.stringify({ allow: true }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/allowed/bulk") {
+        const checks = JSON.parse(body) as BulkCheck[];
+        bulkRequests.push(checks);
+        const allow = checks.map((check) => ({ allow: grants(permissions, check) }));
+        response.end(JSON.stringify({ allow }));
         return;
       }
       if (request.method === "POST" && request.url === "/user-permissions") {
@@ -71,6 +95,7 @@ export async function startStubPdp(
   return {
     url: `http://127.0.0.1:${port}`,
     permissionRequests,
+    bulkRequests,
     close: () =>
       new Promise((resolve, reject) => {
         server.close((error) => {

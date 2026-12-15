@@ -329,6 +329,7 @@ function maskingContext(
  *
  * @param config - The Permit connection and which checks, filters, syncs and masks to run.
  * @returns The extension, for `prisma.$extends(...)`.
+ * @throws TypeError when `permitConfig` has a token or URL the Permit SDK rejects.
  * @throws Error from `$extends` when `fieldMasking` names a model or field the schema lacks.
  */
 export function createPermitClientExtension(config: PermitExtensionConfig) {
@@ -414,7 +415,6 @@ export function createPermitClientExtension(config: PermitExtensionConfig) {
               const resources = results.map((result) => ({
                 type: resourceType,
                 id: result.id,
-                attributes: { ...result },
                 result,
               })) satisfies (FilterableResource & { result: T })[];
               const allowed = await permitClient.filterObjects(user, action, resources);

@@ -9,11 +9,10 @@ import { logger } from "#src/logger.js";
 export type UserPermissions = Awaited<ReturnType<Permit["getUserPermissions"]>>;
 export type ResourceInstance = Awaited<ReturnType<Permit["api"]["resourceInstances"]["create"]>>;
 
-/** A record to filter, with the attributes the PDP evaluates. */
+/** A record to filter: the PDP gets its type and id, and no other field. */
 export interface FilterableResource {
   type: string;
   id: unknown;
-  attributes: Attributes;
 }
 
 function describe(value: unknown): string {
@@ -191,7 +190,6 @@ export class PermitClient implements IPermitClient {
       user,
       action,
       resource: `${resource.type}:${String(resource.id)}`,
-      context: { resourceAttributes: resource.attributes },
     }));
     const results = await this.permitInstance.bulkCheck(checks);
     return resources.filter((_resource, index) => results[index] === true);
