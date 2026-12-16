@@ -203,6 +203,31 @@ describe(createPermitClientExtension, () => {
       expect(result).toStrictEqual({ id: "p1" });
     });
 
+    it("checks an upsert as an update of the record and a create of the new one", async () => {
+      const run = extension().as("u1");
+      const args = {
+        where: { id: "p1", status: "open" },
+        update: { title: "New" },
+        create: { id: "p1", title: "First" },
+      };
+      await run("BlogPost", "upsert", args, {});
+
+      expect(sdk.check.mock.calls).toStrictEqual([
+        [
+          "u1",
+          "update",
+          { type: "blog_post", key: "p1", attributes: { id: "p1", status: "open" } },
+          undefined,
+        ],
+        [
+          "u1",
+          "create",
+          { type: "blog_post", attributes: { id: "p1", title: "First" } },
+          undefined,
+        ],
+      ]);
+    });
+
     it("uses the resource type mapping", async () => {
       const { as } = extension({ resourceTypeMapping: { BlogPost: "article" } });
       const run = as("u1");

@@ -84,6 +84,27 @@ function enforce(config: PermitExtensionConfig, allowed: boolean, denial: string
   }
 }
 
+/** Asks the PDP whether the user may run the operation, and throws if not. */
+async function enforceOperation(
+  { config, permitClient }: ExtensionState,
+  user: User,
+  { model, operation, args }: Omit<OperationParams, "query">,
+): Promise<void> {
+  const action = mapOperationToAction(operation);
+  const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
+  const resource = createResourceObject(resourceType, operation, args);
+  debug(
+    config,
+    `[Permit] Checking permission: ${describe(user)} -> ${action} -> ${describe(resource)}`,
+  );
+  enforce(
+    config,
+    await permitClient.check(user, action, resource),
+    `Permission denied: User ${userKey(user)} is not allowed to perform ${action} operation ` +
+      `on ${resourceLabel(resource)} resource`,
+  );
+}
+
 /** The `attributes` field of a returned record, the attributes a synced instance gets. */
 function recordAttributes(result: unknown): Attributes {
   if (typeof result !== "object" || result === null || !("attributes" in result)) {
@@ -153,25 +174,22 @@ async function checkAndRun(
     return filterFindMany(state, user, params);
   }
 
-  const action = mapOperationToAction(operation);
-  const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
-  const resource = createResourceObject(resourceType, operation, args);
-  debug(
-    config,
-    `[Permit] Checking permission: ${describe(user)} -> ${action} -> ${describe(resource)}`,
-  );
-  enforce(
-    config,
-    await permitClient.check(user, action, resource),
-    `Permission denied: User ${userKey(user)} is not allowed to perform ${action} operation ` +
-      `on ${resourceLabel(resource)} resource`,
-  );
+  await enforceOperation(state, user, { model, operation, args });
+  if (operation === "upsert") {
+    // It creates the record if there is none, which takes the permission to create.
+    await enforceOperation(state, user, {
+      model,
+      operation: "create",
+      args: { data: args["create"] },
+    });
+  }
 
   const result = await query(args);
   if (
     (config.enableResourceSync === true || config.enableAttributeSync === true) &&
     ["create", "update", "delete"].includes(operation)
   ) {
+    const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
     await syncResource(config, permitClient, operation, resourceType, result);
   }
   return result;

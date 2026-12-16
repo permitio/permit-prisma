@@ -30,8 +30,14 @@ function extend(pdpUrl: string) {
   );
 }
 
-/** Doctors work on the medical records of their own department; a reader has a role on comment 5. */
-function policy({ user, resource }: Check): boolean {
+/**
+ * Doctors work on the medical records of their own department, a reader has a role on comment 5,
+ * and an updater may update everything.
+ */
+function policy({ user, action, resource }: Check): boolean {
+  if (user.key === "updater") {
+    return action === "update";
+  }
   if (resource.type === "comment") {
     return user.key === "reader" && resource.key === "5";
   }
@@ -108,5 +114,17 @@ describe("automatic checks against PostgreSQL", () => {
       { id: 5, postId: 1, text: "mine" },
     ]);
     await expect(base.comment.count()).resolves.toBe(2);
+  });
+
+  it("refuses an upsert, which can create, to a user who may only update", async () => {
+    const { medicalRecord } = prisma.$forUser("updater");
+    const update = { content: "changed" };
+    const create = { id: 3, department: "oncology", content: "new" };
+
+    await expect(medicalRecord.update({ where: { id: 1 }, data: update })).resolves.toBeDefined();
+    await expect(medicalRecord.upsert({ where: { id: 3 }, update, create })).rejects.toThrow(
+      PermitError,
+    );
+    await expect(base.medicalRecord.count()).resolves.toBe(2);
   });
 });
