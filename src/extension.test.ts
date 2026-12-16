@@ -118,6 +118,13 @@ function extension(
   return { ...testClient(definition), definition };
 }
 
+/** An extension with data filtering on, and a Document model whose `id` has the given type. */
+function filtering(idType = "String", options: Omit<PermitExtensionConfig, "permitConfig"> = {}) {
+  const fields = [{ name: "id", kind: "scalar", type: idType }];
+  const models = { Document: { fields }, Log: { fields } };
+  return extension({ enableDataFiltering: true, ...options }, false, { models });
+}
+
 describe(createPermitClientExtension, () => {
   beforeEach(() => {
     sdk.check.mockResolvedValue(true);
@@ -156,7 +163,7 @@ describe(createPermitClientExtension, () => {
     });
 
     it("skips data filtering on an excluded model", async () => {
-      const { as } = extension({ enableDataFiltering: true, excludedModels: ["Log"] });
+      const { as } = filtering("Int", { excludedModels: ["Log"] });
       const run = as("u1");
       const { query } = await run("Log", "findMany", { where: { level: "info" } }, [{ id: 1 }]);
 
@@ -375,7 +382,7 @@ describe(createPermitClientExtension, () => {
         "document:1": { permissions: ["document:read"] },
         "document:2": { permissions: ["document:read"] },
       });
-      const { as } = extension({ enableDataFiltering: true });
+      const { as } = filtering();
       const run = as("u1");
       const { query } = await run("Document", "findMany", { where: { archived: false } });
 
@@ -389,7 +396,7 @@ describe(createPermitClientExtension, () => {
       sdk.getUserPermissions.mockResolvedValueOnce({
         "document:1": { permissions: ["document:read"] },
       });
-      const { as } = extension({ enableDataFiltering: true });
+      const { as } = filtering();
       const run = as("u1");
       const { query } = await run("Document", "findMany");
 
@@ -398,7 +405,7 @@ describe(createPermitClientExtension, () => {
 
     it("returns no rows without querying when nothing is allowed", async () => {
       sdk.getUserPermissions.mockResolvedValueOnce({});
-      const { as } = extension({ enableDataFiltering: true });
+      const { as } = filtering();
       const run = as("u1");
       const { result, query } = await run("Document", "findMany", {}, [{ id: "1" }]);
 
@@ -406,9 +413,47 @@ describe(createPermitClientExtension, () => {
       expect(query).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["Int", ["1", "20"], [1, 20]],
+      ["Int", ["2147483647", "2147483648", "-2147483648"], [2_147_483_647, -2_147_483_648]],
+      ["BigInt", ["1", "9007199254740993"], [1n, 9_007_199_254_740_993n]],
+      ["BigInt", ["9223372036854775807", "9223372036854775808"], [9_223_372_036_854_775_807n]],
+      ["Int", ["7", "07", "7.0", "7e0", "0x7", "+7", " 7", "-0", "", "seven"], [7]],
+      ["BigInt", ["7", "07", "7.0", "7e0", "0x7", "+7", " 7", "-0", "", "seven"], [7n]],
+      ["String", ["1", "07", "seven"], ["1", "07", "seven"]],
+    ])("filters a model with an %s id, allowed %j, by %s", async (idType, keys, ids) => {
+      sdk.getUserPermissions.mockResolvedValueOnce(
+        Object.fromEntries(
+          keys.map((key) => [`document:${key}`, { permissions: ["document:read"] }]),
+        ),
+      );
+      const run = filtering(idType).as("u1");
+      const { query } = await run("Document", "findMany");
+
+      expect(query).toHaveBeenCalledExactlyOnceWith({ where: { id: { in: ids } } });
+    });
+
+    it("returns no rows without querying when no allowed key is an id of the model", async () => {
+      sdk.getUserPermissions.mockResolvedValueOnce({
+        "document:finance": { permissions: ["document:read"] },
+        "document:1:draft": { permissions: ["document:read"] },
+      });
+      const run = filtering("Int").as("u1");
+      const { result, query } = await run("Document", "findMany", {}, [{ id: 1 }]);
+
+      expect(result).toStrictEqual([]);
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it("refuses a client without a data model, so ids can't go out with the wrong type", () => {
+      expect(() => extension({ enableDataFiltering: true })).toThrow(
+        "enableDataFiltering and fieldMasking need Prisma's runtime data model",
+      );
+    });
+
     it("fails the query when the permission lookup fails", async () => {
       sdk.getUserPermissions.mockRejectedValueOnce(new Error("PDP down"));
-      const { as } = extension({ enableDataFiltering: true });
+      const { as } = filtering();
       const run = as("u1");
 
       await expect(run("Document", "findMany")).rejects.toThrow("PDP down");
@@ -685,7 +730,7 @@ describe("field masking", () => {
     const run = as("u1");
     const { result, query } = await run("Order", "findMany", {}, [{ id: 1, price: 10 }]);
 
-    expect(query).toHaveBeenCalledWith({ where: { id: { in: ["1"] } } });
+    expect(query).toHaveBeenCalledWith({ where: { id: { in: [1] } } });
     expect(result).toStrictEqual([{ id: 1, price: null }]);
   });
 

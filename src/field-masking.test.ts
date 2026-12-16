@@ -64,8 +64,8 @@ describe(readDataModel, () => {
     ["no client", undefined],
   ])("throws for a client with %s", (_case, client) => {
     expect(() => readDataModel(client)).toThrow(
-      "fieldMasking needs Prisma's runtime data model, which this Prisma Client does not " +
-        "expose. Use @prisma/client 6 or 7.",
+      "enableDataFiltering and fieldMasking need Prisma's runtime data model, which this Prisma " +
+        "Client does not expose. Use @prisma/client 6 or 7.",
     );
   });
 });

@@ -1,7 +1,7 @@
 // The schema of the integration tests, in PostgreSQL: customers, their orders and the orders'
-// line items for field-masking.test.ts, the other models for automatic-checks.test.ts.
-// `npm run test:integration` generates the client into ./generated and pushes the schema to
-// DATABASE_URL.
+// line items for field-masking.test.ts, records and comments for automatic-checks.test.ts, and a
+// model for each other type of id. `npm run test:integration` generates the client into
+// ./generated and pushes the schema to DATABASE_URL.
 
 generator client {
   provider = "prisma-client"
@@ -47,4 +47,17 @@ model Comment {
   id     Int    @id
   postId Int
   text   String
+}
+
+model Account {
+  id      BigInt @id
+  balance BigInt
+}
+
+model Document {
+  id String @id @db.Uuid
+}
+
+model Folder {
+  id String @id
 }

@@ -157,7 +157,8 @@ export class PermitClient implements IPermitClient {
   }
 
   /**
-   * Lists the keys of the instances of a resource type the user may perform an action on.
+   * Lists the keys of the instances of a resource type the user may perform an action on. An
+   * instance key with a colon is left out: `type:key` can't name it.
    *
    * @throws when the PDP lookup fails.
    */
@@ -167,10 +168,11 @@ export class PermitClient implements IPermitClient {
 
     const allowedKeys: string[] = [];
     for (const [instance, granted] of Object.entries(permissions)) {
-      const [type, key] = instance.split(":");
+      const [type, key, ...rest] = instance.split(":");
       if (
         type === resourceType &&
         key !== undefined &&
+        rest.length === 0 &&
         granted.permissions.includes(`${resourceType}:${action}`)
       ) {
         allowedKeys.push(key);

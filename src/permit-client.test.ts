@@ -133,6 +133,7 @@ describe(PermitClient, () => {
         "document:1": { permissions: ["document:read"] },
         "document:2": { permissions: ["document:update"] },
         "folder:3": { permissions: ["document:read", "folder:read"] },
+        "document:4:draft": { permissions: ["document:read"] },
         "__tenant:default": { permissions: ["document:read"] },
         document: { permissions: ["document:read"] },
       });

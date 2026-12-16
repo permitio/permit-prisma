@@ -95,6 +95,32 @@ function isValue(value: unknown): boolean {
   return !["[object Object]", "[object Array]"].includes(Object.prototype.toString.call(value));
 }
 
+/** A whole number as `String()` writes it, so `01`, `1e3` and `1.0` are keys of no record. */
+const WHOLE_NUMBER = /^(?:0|-?[1-9]\d*)$/u;
+
+/**
+ * Converts the keys of resource instances to values of the model's `id` field.
+ *
+ * @param keys - The keys of the resource instances.
+ * @param idType - The Prisma type of the `id` field, such as `Int`.
+ * @returns Numbers for `Int`, bigints for `BigInt`, else the keys as they are. A key that is no
+ * 32-bit `Int` or 64-bit `BigInt` is left out: no record has it, and the database refuses it.
+ */
+export function toRecordIds(
+  keys: string[],
+  idType: string | undefined,
+): (string | number | bigint)[] {
+  if (idType !== "Int" && idType !== "BigInt") {
+    return keys;
+  }
+  const bits = idType === "Int" ? 32 : 64;
+  return keys
+    .filter((key) => WHOLE_NUMBER.test(key))
+    .map(BigInt)
+    .filter((id) => BigInt.asIntN(bits, id) === id)
+    .map((id) => (idType === "Int" ? Number(id) : id));
+}
+
 /**
  * Reads the attributes a check sends with the resource: those of the records the query touches.
  * An update's `data` is not one of them. It says what the caller wants to write, so a check

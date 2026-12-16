@@ -16,13 +16,14 @@ import {
   RECORD_OPERATIONS,
   validateFieldMasking,
 } from "#src/field-masking.js";
-import type { MaskingContext } from "#src/field-masking.js";
+import type { DataModel, MaskingContext } from "#src/field-masking.js";
 import { logger } from "#src/logger.js";
 import {
   createResourceObject,
   getResourceIdForSync,
   mapModelToResourceType,
   mapOperationToAction,
+  toRecordIds,
 } from "#src/prisma-mapping.js";
 import type { QueryArgs } from "#src/prisma-mapping.js";
 import { UserContext } from "#src/user-context.js";
@@ -43,6 +44,8 @@ interface ExtensionState {
   config: PermitExtensionConfig;
   permitClient: PermitClient;
   users: UserContext;
+  /** The types of the models' `id` fields, for `enableDataFiltering`. */
+  dataModel: DataModel | undefined;
   masking: MaskingContext | undefined;
 }
 
@@ -65,19 +68,18 @@ async function filterFindMany(
   user: User,
   { model, args, query }: OperationParams,
 ): Promise<unknown> {
-  const { config, permitClient } = state;
+  const { config, permitClient, dataModel } = state;
   const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
-  const allowedIds = await permitClient.getAllowedResourceIds(user, resourceType, "read");
+  const allowedKeys = await permitClient.getAllowedResourceIds(user, resourceType, "read");
+  const idField = dataModel?.models[model]?.fields.find((field) => field.name === "id");
+  const allowedIds = toRecordIds(allowedKeys, idField?.type);
   if (allowedIds.length === 0) {
     debug(config, `[Permit] ReBAC filter: user has no access to any ${resourceType}`);
     return [];
   }
   const idFilter = { id: { in: allowedIds } };
   args.where = args.where === undefined ? idFilter : { AND: [args.where, idFilter] };
-  debug(
-    config,
-    `[Permit] ReBAC filter applied to ${model}, allowed IDs: ${JSON.stringify(allowedIds)}`,
-  );
+  debug(config, `[Permit] ReBAC filter applied to ${model}, allowed IDs: ${allowedIds.join(", ")}`);
   return query(args);
 }
 
@@ -362,6 +364,7 @@ export function createPermitClientExtension(config: PermitExtensionConfig) {
       config,
       permitClient,
       users,
+      dataModel: config.enableDataFiltering === true ? readDataModel(client) : undefined,
       masking: maskingContext(config, client),
     };
     const extend = (currentUser: () => User | undefined) => {
