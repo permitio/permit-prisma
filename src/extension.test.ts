@@ -101,10 +101,24 @@ function testClient(definition: ExtensionDefinition): TestClient {
   };
 }
 
+function scalarFields(fields: Record<string, string>) {
+  return {
+    fields: Object.entries(fields).map(([name, type]) => ({ name, kind: "scalar", type })),
+  };
+}
+
+const blogModel: DataModel = {
+  models: {
+    Document: scalarFields({ id: "String", title: "String" }),
+    BlogPost: scalarFields({ id: "String", title: "String", status: "String" }),
+    Transfer: scalarFields({ id: "BigInt", limit: "BigInt", amount: "BigInt" }),
+  },
+};
+
 function extension(
   options: Omit<PermitExtensionConfig, "permitConfig"> = {},
   debug = false,
-  dataModel?: DataModel,
+  dataModel: DataModel | undefined = blogModel,
 ): TestClient & { definition: ExtensionDefinition } {
   const factory = createPermitClientExtension({
     permitConfig: { token: "test-token", pdp: "http://localhost:7766", debug },
@@ -116,6 +130,12 @@ function extension(
   }) => ExtensionDefinition;
   const definition = factory({ $extends: (value) => value, _runtimeDataModel: dataModel });
   return { ...testClient(definition), definition };
+}
+
+/** An extension with data filtering on, and a Document model whose `id` has the given type. */
+function filtering(idType = "String", options: Omit<PermitExtensionConfig, "permitConfig"> = {}) {
+  const models = { Document: scalarFields({ id: idType }), Log: scalarFields({ id: idType }) };
+  return extension({ enableDataFiltering: true, ...options }, false, { models });
 }
 
 describe(createPermitClientExtension, () => {
@@ -131,6 +151,17 @@ describe(createPermitClientExtension, () => {
 
       expect(query).toHaveBeenCalledWith({ where: { id: "1" } });
       expect(sdk.check).not.toHaveBeenCalled();
+    });
+
+    it("refuses a client without a data model, which tells a field's values from filters", () => {
+      const factory = createPermitClientExtension({
+        permitConfig: { token: "test-token", pdp: "http://localhost:7766" },
+        enableAutomaticChecks: true,
+      }) as unknown as (client: object) => unknown;
+
+      expect(() => factory({ $extends: (value: unknown) => value })).toThrow(
+        "enableAutomaticChecks and fieldMasking need Prisma's runtime data model",
+      );
     });
 
     it("refuses the query when no user is set", async () => {
@@ -156,13 +187,36 @@ describe(createPermitClientExtension, () => {
     });
 
     it("skips data filtering on an excluded model", async () => {
-      const { as } = extension({ enableDataFiltering: true, excludedModels: ["Log"] });
+      const { as } = filtering("Int", { excludedModels: ["Log"] });
       const run = as("u1");
       const { query } = await run("Log", "findMany", { where: { level: "info" } }, [{ id: 1 }]);
 
       expect(query).toHaveBeenCalledWith({ where: { level: "info" } });
       expect(sdk.getUserPermissions).not.toHaveBeenCalled();
     });
+
+    it.each([false, true])(
+      "checks a query with BigInt values, then runs it as it was given (debug %s)",
+      async (debug) => {
+        vi.spyOn(logger, "info").mockReturnValue(logger);
+        const run = extension({}, debug).as({ key: "u1", attributes: { accountId: 8n } });
+        const args = { where: { id: 7n, limit: 9_007_199_254_740_993n }, data: { amount: 5n } };
+        const { query } = await run("Transfer", "update", args);
+
+        const check =
+          '[{"key":"u1","attributes":{"accountId":8}},"update",{"type":"transfer","key":"7",' +
+          '"attributes":{"id":7,"limit":9007199254740993';
+
+        expect(sdk.check.mock.calls.map((call) => JSON.stringify(call))).toStrictEqual([
+          `${check}},"tenant":"default"},null]`,
+          `${check},"amount":5},"tenant":"default"},null]`,
+        ]);
+        expect(query).toHaveBeenCalledExactlyOnceWith({
+          where: { id: 7n, limit: 9_007_199_254_740_993n },
+          data: { amount: 5n },
+        });
+      },
+    );
 
     it("checks each withUser callback's queries as its own user, concurrently", async () => {
       const { $permit, run } = extension();
@@ -196,11 +250,64 @@ describe(createPermitClientExtension, () => {
       expect(sdk.check).toHaveBeenCalledWith(
         "u1",
         "read",
-        { type: "blog_post", key: "p1", attributes: { id: "p1" } },
+        { type: "blog_post", tenant: "default", key: "p1", attributes: { id: "p1" } },
         undefined,
       );
       expect(query).toHaveBeenCalledWith({ where: { id: "p1" } });
       expect(result).toStrictEqual({ id: "p1" });
+    });
+
+    it("checks an upsert as an update before and after the write, and as a create", async () => {
+      const run = extension().as("u1");
+      const args = {
+        where: { id: "p1", status: "open" },
+        update: { title: "New" },
+        create: { id: "p1", title: "First" },
+      };
+      await run("BlogPost", "upsert", args, {});
+
+      expect(sdk.check.mock.calls).toStrictEqual([
+        [
+          "u1",
+          "update",
+          {
+            type: "blog_post",
+            tenant: "default",
+            key: "p1",
+            attributes: { id: "p1", status: "open" },
+          },
+          undefined,
+        ],
+        [
+          "u1",
+          "update",
+          {
+            type: "blog_post",
+            tenant: "default",
+            key: "p1",
+            attributes: { id: "p1", title: "New", status: "open" },
+          },
+          undefined,
+        ],
+        [
+          "u1",
+          "create",
+          { type: "blog_post", tenant: "default", attributes: { id: "p1", title: "First" } },
+          undefined,
+        ],
+      ]);
+    });
+
+    it("checks in the configured tenant", async () => {
+      const run = extension({ defaultTenant: "acme" }).as("u1");
+      await run("BlogPost", "upsert", { create: {} });
+
+      const resource = { type: "blog_post", tenant: "acme" };
+
+      expect(sdk.check.mock.calls).toStrictEqual([
+        ["u1", "update", resource, undefined],
+        ["u1", "create", resource, undefined],
+      ]);
     });
 
     it("uses the resource type mapping", async () => {
@@ -211,7 +318,7 @@ describe(createPermitClientExtension, () => {
       expect(sdk.check).toHaveBeenCalledWith(
         "u1",
         "create",
-        { type: "article", attributes: { title: "T" } },
+        { type: "article", tenant: "default", attributes: { title: "T" } },
         undefined,
       );
     });
@@ -228,6 +335,21 @@ describe(createPermitClientExtension, () => {
             "document:d1 resource",
         ),
       );
+    });
+
+    it("names the values that an update writes when they are what is denied", async () => {
+      sdk.check.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const query = vi.fn<(args: QueryArgs) => Promise<unknown>>();
+      const args = { where: { id: "p1" }, data: { status: "published" } };
+      const denied = extension().as("u1")("BlogPost", "update", args, undefined, query);
+
+      await expect(denied).rejects.toThrow(
+        new PermitError(
+          "Permission denied: User u1 is not allowed to perform update operation on " +
+            "blog_post:p1 resource with the values it writes",
+        ),
+      );
+      expect(query).not.toHaveBeenCalled();
     });
 
     it("checks a nested withUser's queries as the inner user", async () => {
@@ -260,7 +382,7 @@ describe(createPermitClientExtension, () => {
       await forUser("alice").run("Document", "findFirst");
 
       expect(sdk.check.mock.calls).toStrictEqual([
-        ["alice", "read", { type: "document" }, undefined],
+        ["alice", "read", { type: "document", tenant: "default" }, undefined],
       ]);
     });
 
@@ -333,7 +455,7 @@ describe(createPermitClientExtension, () => {
         "document:1": { permissions: ["document:read"] },
         "document:2": { permissions: ["document:read"] },
       });
-      const { as } = extension({ enableDataFiltering: true });
+      const { as } = filtering();
       const run = as("u1");
       const { query } = await run("Document", "findMany", { where: { archived: false } });
 
@@ -347,7 +469,7 @@ describe(createPermitClientExtension, () => {
       sdk.getUserPermissions.mockResolvedValueOnce({
         "document:1": { permissions: ["document:read"] },
       });
-      const { as } = extension({ enableDataFiltering: true });
+      const { as } = filtering();
       const run = as("u1");
       const { query } = await run("Document", "findMany");
 
@@ -356,7 +478,7 @@ describe(createPermitClientExtension, () => {
 
     it("returns no rows without querying when nothing is allowed", async () => {
       sdk.getUserPermissions.mockResolvedValueOnce({});
-      const { as } = extension({ enableDataFiltering: true });
+      const { as } = filtering();
       const run = as("u1");
       const { result, query } = await run("Document", "findMany", {}, [{ id: "1" }]);
 
@@ -364,9 +486,41 @@ describe(createPermitClientExtension, () => {
       expect(query).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["Int", ["1", "20"], [1, 20]],
+      ["Int", ["2147483647", "2147483648", "-2147483648"], [2_147_483_647, -2_147_483_648]],
+      ["BigInt", ["1", "9007199254740993"], [1n, 9_007_199_254_740_993n]],
+      ["BigInt", ["9223372036854775807", "9223372036854775808"], [9_223_372_036_854_775_807n]],
+      ["Int", ["7", "07", "7.0", "7e0", "0x7", "+7", " 7", "-0", "", "seven"], [7]],
+      ["BigInt", ["7", "07", "7.0", "7e0", "0x7", "+7", " 7", "-0", "", "seven"], [7n]],
+      ["String", ["1", "07", "seven"], ["1", "07", "seven"]],
+    ])("filters a model with an %s id, allowed %j, by %s", async (idType, keys, ids) => {
+      sdk.getUserPermissions.mockResolvedValueOnce(
+        Object.fromEntries(
+          keys.map((key) => [`document:${key}`, { permissions: ["document:read"] }]),
+        ),
+      );
+      const run = filtering(idType).as("u1");
+      const { query } = await run("Document", "findMany");
+
+      expect(query).toHaveBeenCalledExactlyOnceWith({ where: { id: { in: ids } } });
+    });
+
+    it("returns no rows without querying when no allowed key is an id of the model", async () => {
+      sdk.getUserPermissions.mockResolvedValueOnce({
+        "document:finance": { permissions: ["document:read"] },
+        "document:1:draft": { permissions: ["document:read"] },
+      });
+      const run = filtering("Int").as("u1");
+      const { result, query } = await run("Document", "findMany", {}, [{ id: 1 }]);
+
+      expect(result).toStrictEqual([]);
+      expect(query).not.toHaveBeenCalled();
+    });
+
     it("fails the query when the permission lookup fails", async () => {
       sdk.getUserPermissions.mockRejectedValueOnce(new Error("PDP down"));
-      const { as } = extension({ enableDataFiltering: true });
+      const { as } = filtering();
       const run = as("u1");
 
       await expect(run("Document", "findMany")).rejects.toThrow("PDP down");
@@ -400,6 +554,20 @@ describe(createPermitClientExtension, () => {
       });
     });
 
+    it.each([
+      ["bytes", new Uint8Array([1, 2])],
+      ["a Decimal", { [Symbol.toStringTag]: "Decimal", digits: [5] }],
+      ["a date", new Date(0)],
+      ["a list", [1]],
+      ["a string", "level 2"],
+      ["null", null],
+    ])("syncs no attributes from a field that holds %s", async (_name, attributes) => {
+      const run = extension({ enableResourceSync: true }).as("u1");
+      await run("Document", "update", { where: { id: "d1" } }, { id: "d1", attributes });
+
+      expect(sdk.update).toHaveBeenCalledExactlyOnceWith("document:d1", { attributes: {} });
+    });
+
     it("updates the instance after an update", async () => {
       const { as } = extension({ enableResourceSync: true });
       const run = as("u1");
@@ -417,10 +585,10 @@ describe(createPermitClientExtension, () => {
     });
 
     it.each([
-      ["create", { data: { title: "T" } }],
-      ["update", { where: { id: "d1" }, data: { title: "T" } }],
-      ["delete", { where: { id: "d1" } }],
-    ])("checks a %s before the write, and never after it", async (operation, args) => {
+      ["create", { data: { title: "T" } }, ["check", "write"]],
+      ["update", { where: { id: "d1" }, data: { title: "T" } }, ["check", "check", "write"]],
+      ["delete", { where: { id: "d1" } }, ["check", "write"]],
+    ])("makes the checks of a %s before the write", async (operation, args, order) => {
       const events: string[] = [];
       sdk.check.mockImplementation(() => {
         events.push("check");
@@ -433,7 +601,7 @@ describe(createPermitClientExtension, () => {
       const { as } = extension({ enableResourceSync: true });
       await as("u1")("Document", operation, args, undefined, write);
 
-      expect(events).toStrictEqual(["check", "write"]);
+      expect(events).toStrictEqual(order);
     });
 
     it("neither writes nor syncs when the check denies", async () => {
@@ -643,7 +811,7 @@ describe("field masking", () => {
     const run = as("u1");
     const { result, query } = await run("Order", "findMany", {}, [{ id: 1, price: 10 }]);
 
-    expect(query).toHaveBeenCalledWith({ where: { id: { in: ["1"] } } });
+    expect(query).toHaveBeenCalledWith({ where: { id: { in: [1] } } });
     expect(result).toStrictEqual([{ id: 1, price: null }]);
   });
 
