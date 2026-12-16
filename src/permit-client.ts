@@ -102,7 +102,7 @@ export class PermitClient implements IPermitClient {
    *
    * @returns The PDP's answer; `false` when the check fails, unless `throwOnError` is set.
    * @throws PermitError when the check fails and `throwOnError` is set, and for an attribute that
-   * is a Decimal with no JSON number.
+   * is NaN or infinite.
    */
   async check(user: User, action: Action, resource: Resource, context?: Context): Promise<boolean> {
     const pdpUser = toPdp(user);

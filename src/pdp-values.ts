@@ -12,12 +12,19 @@ function isDecimal(value: object): value is { toFixed(): string } {
   return "d" in value && "toFixed" in value && typeof value.toFixed === "function";
 }
 
+function noJsonNumber(name: string, value: string): PermitError {
+  return new PermitError(
+    `The attribute "${name}" has the value ${value}, which JSON has no number for, so it can't ` +
+      "be sent to Permit.",
+  );
+}
+
 function toPdpValue(name: string, value: unknown): unknown {
   if (typeof value === "bigint") {
     return rawJSON(String(value));
   }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw noJsonNumber(name, String(value));
   }
   if (typeof value !== "object" || value === null) {
     return value;
@@ -34,10 +41,7 @@ function toPdpValue(name: string, value: unknown): unknown {
     if (/^-?\d/u.test(digits)) {
       return rawJSON(digits);
     }
-    throw new PermitError(
-      `The attribute "${name}" is a Decimal with the value ${digits}, which JSON has no number ` +
-        "for, so it can't be sent to Permit.",
-    );
+    throw noJsonNumber(name, digits);
   }
   // Prisma.skip, then Prisma.DbNull and Prisma.JsonNull: JSON would write each of them as {}.
   if ("ifUndefined" in value) {
@@ -55,12 +59,10 @@ function toPdpValue(name: string, value: unknown): unknown {
 /**
  * Converts attributes to values that JSON holds and the PDP compares correctly.
  *
- * A BigInt or Decimal is a number with all its digits, not a string: the PDP orders every string
- * above every number, so `amount >= 1000` would hold for the string "5". Bytes are base64, and
- * Prisma's null values are `null`. The numbers NaN and Infinity, which a Float field can hold but
- * JSON can't, are left out, so no comparison with them holds.
+ * A BigInt or Decimal is a number with all its digits. Bytes are base64, and Prisma's null values
+ * are `null`.
  *
- * @throws PermitError for a Decimal that is NaN or infinite, which no Decimal field can hold.
+ * @throws PermitError for a number that is NaN or infinite, which JSON can't hold.
  */
 export function toPdpAttributes(attributes: Attributes): Attributes {
   return Object.fromEntries(

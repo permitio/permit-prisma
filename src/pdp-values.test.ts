@@ -29,7 +29,6 @@ describe(toPdpAttributes, () => {
     ["a Node.js Buffer", Buffer.from([1, 2, 255]), '"AQL/"'],
     ["a Prisma null", { _getNamespace: () => "NullTypes" }, "null"],
     ["a list", [1n, [2n], { id: 3n }], '[1,[2],{"id":3}]'],
-    ["a list without its NaN", [1n, Number.NaN], "[1]"],
     ["a filter", { in: [1n, 2n], gte: decimal("3.5") }, '{"in":[1,2],"gte":3.5}'],
     ["a class instance", new Address(), '{"zip":10115}'],
     ["JSON's own values", ownValues, JSON.stringify(ownValues)],
@@ -38,22 +37,22 @@ describe(toPdpAttributes, () => {
   });
 
   it.each([
-    ["NaN", Number.NaN],
-    ["Infinity", Number.POSITIVE_INFINITY],
     ["undefined", undefined],
     ["Prisma.skip", { ifUndefined: (value: unknown) => value }],
   ])("leaves out %s", (_name, value) => {
     expect(JSON.stringify(toPdpAttributes({ value, id: 1 }))).toBe('{"id":1}');
   });
 
-  it.each(["NaN", "Infinity", "-Infinity"])("throws for a Decimal %s, at any depth", (digits) => {
+  it.each(["NaN", "Infinity", "-Infinity"])("throws for %s, at any depth", (digits) => {
     const error = new PermitError(
-      `The attribute "limit" is a Decimal with the value ${digits}, which JSON has no number ` +
-        "for, so it can't be sent to Permit.",
+      `The attribute "limit" has the value ${digits}, which JSON has no number for, so it can't ` +
+        "be sent to Permit.",
     );
 
-    expect(() => toPdpAttributes({ limit: decimal(digits) })).toThrow(error);
-    expect(() => toPdpAttributes({ terms: { limit: [decimal(digits)] } })).toThrow(error);
+    for (const limit of [Number(digits), decimal(digits)]) {
+      expect(() => toPdpAttributes({ limit })).toThrow(error);
+      expect(() => toPdpAttributes({ terms: { limit: [limit] } })).toThrow(error);
+    }
   });
 
   it("leaves the values it is given as they were", () => {

@@ -196,7 +196,7 @@ describe("automatic checks against PostgreSQL", () => {
       id: 2n,
       balance: 9_223_372_036_854_775_807n,
       limit: new Prisma.Decimal("1200.50"),
-      rate: Number.POSITIVE_INFINITY,
+      rate: 1.5,
       seal: new Uint8Array([1, 2, 255]),
       openedAt: new Date(0),
       notes: Prisma.DbNull,
@@ -205,24 +205,30 @@ describe("automatic checks against PostgreSQL", () => {
 
     expect(pdp.bodies).toStrictEqual([
       '{"user":{"key":"accountant"},"action":"create","resource":{"type":"account","attributes":{' +
-        '"id":2,"balance":9223372036854775807,"limit":1200.5,"seal":"AQL/",' +
+        '"id":2,"balance":9223372036854775807,"limit":1200.5,"rate":1.5,"seal":"AQL/",' +
         '"openedAt":"1970-01-01T00:00:00.000Z","notes":null},"tenant":"default"},"context":{}}',
     ]);
     expect(account).toStrictEqual({ ...data, notes: null });
   });
 
   it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
-    "refuses a Decimal that is %s, which has no JSON number, and sends nothing",
+    "refuses a Decimal or Float that is %s, which has no JSON number, and sends nothing",
     async (value) => {
       const { account } = prisma.$forUser("accountant");
-      const data = { id: 2n, balance: 5n, limit: new Prisma.Decimal(value) };
-
-      await expect(account.create({ data })).rejects.toThrow(
+      const data = { id: 2n, balance: 5n };
+      const error = (field: string) =>
         new PermitError(
-          `The attribute "limit" is a Decimal with the value ${value}, which JSON has no number ` +
-            "for, so it can't be sent to Permit.",
-        ),
+          `The attribute "${field}" has the value ${value}, which JSON has no number for, so it ` +
+            "can't be sent to Permit.",
+        );
+
+      await expect(
+        account.create({ data: { ...data, limit: new Prisma.Decimal(value) } }),
+      ).rejects.toThrow(error("limit"));
+      await expect(account.create({ data: { ...data, rate: value } })).rejects.toThrow(
+        error("rate"),
       );
+      await expect(account.findMany({ where: { rate: value } })).rejects.toThrow(error("rate"));
       await expect(base.account.count()).resolves.toBe(1);
       expect(pdp.bodies).toStrictEqual([]);
     },
