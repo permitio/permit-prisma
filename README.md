@@ -215,9 +215,12 @@ record's resource instance is created, updated or deleted in Permit after it.
 - **Automatic checks and `filterQueryResults()` use `defaultTenant`.** They always used the tenant
   `default`.
 - **A `Decimal` is sent as a number.** It was sent as text: `price >= 1000` allowed any price, and
-  `price <= 1000` refused every price. Change a policy that compares a `Decimal` with text.
+  `price <= 1000` refused every price. Change a policy that compares a `Decimal` with text. A check
+  with a `Decimal` that is NaN or infinite throws `PermitError`.
 - **Number ids and `BigInt` values work.** `enableDataFiltering` failed on a model with an `Int` or
   `BigInt` id, and a checked query with a `BigInt` value threw.
+- **Resource sync takes attributes only from a JSON object.** For a `Decimal` or `Bytes` field named
+  `attributes`, it synced the value's internal fields.
 - **Resource sync checks before the write.** With `enableResourceSync` or `enableAttributeSync`,
   a `create`, `update` or `delete` is checked before it runs and not again after it.
 - **The extension uses `permitio` 3**, not 2. If your code also uses `permitio`, or the SDK client
