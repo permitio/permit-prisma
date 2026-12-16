@@ -1,6 +1,6 @@
 import type { Attributes } from "#src/permission-models.js";
 
-/** A resource as the extension sends it to the PDP: a type, and a key and attributes if known. */
+/** A resource as a query names it: a type, and a key and attributes if known. */
 export interface ResourceObject {
   type: string;
   key?: string;

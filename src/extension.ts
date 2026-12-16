@@ -56,6 +56,10 @@ function describe(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+function tenantOf(config: PermitExtensionConfig): string {
+  return config.defaultTenant ?? "default";
+}
+
 async function filterFindMany(
   state: ExtensionState,
   user: User,
@@ -92,7 +96,10 @@ async function enforceOperation(
 ): Promise<void> {
   const action = mapOperationToAction(operation);
   const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
-  const resource = createResourceObject(resourceType, operation, args);
+  const resource = {
+    ...createResourceObject(resourceType, operation, args),
+    tenant: tenantOf(config),
+  };
   debug(
     config,
     `[Permit] Checking permission: ${describe(user)} -> ${action} -> ${describe(resource)}`,
@@ -130,7 +137,7 @@ async function syncResource(
     return;
   }
   debug(config, `[Permit] Syncing ${operation} of ${resourceType}:${resourceKey} to Permit`);
-  const tenant = config.defaultTenant ?? "default";
+  const tenant = tenantOf(config);
   const attributes = recordAttributes(result);
   if (operation === "create") {
     await permitClient.syncResourceInstanceCreate(resourceType, resourceKey, tenant, attributes);
@@ -193,10 +200,6 @@ async function checkAndRun(
     await syncResource(config, permitClient, operation, resourceType, result);
   }
   return result;
-}
-
-function tenantOf(config: PermitExtensionConfig): string {
-  return config.defaultTenant ?? "default";
 }
 
 /**
@@ -435,7 +438,12 @@ export function createPermitClientExtension(config: PermitExtensionConfig) {
                 id: result.id,
                 result,
               })) satisfies (FilterableResource & { result: T })[];
-              const allowed = await permitClient.filterObjects(user, action, resources);
+              const allowed = await permitClient.filterObjects(
+                user,
+                action,
+                resources,
+                tenantOf(config),
+              );
               return allowed.map((resource) => resource.result);
             },
           },

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { PrismaClient } from "#integration/generated/client.ts";
 import { startStubPdp } from "#integration/stub-pdp.ts";
-import type { Check, StubPdp } from "#integration/stub-pdp.ts";
+import type { Check, PermissionsByUser, StubPdp } from "#integration/stub-pdp.ts";
 
 // Automatic checks against PostgreSQL: the resource a query is checked as is the one it touches.
 
@@ -21,22 +21,30 @@ const base = new PrismaClient({ adapter: new PrismaPg({ connectionString: databa
 let pdp: StubPdp;
 let prisma: ReturnType<typeof extend>;
 
-function extend(pdpUrl: string) {
+function extend(pdpUrl: string, options: { defaultTenant?: string } = {}) {
   return base.$extends(
     createPermitClientExtension({
       permitConfig: { token: "integration-test", pdp: pdpUrl, apiUrl: pdpUrl },
       enableAutomaticChecks: true,
+      ...options,
     }),
   );
 }
 
+const permissions: PermissionsByUser = {
+  member: { "medical_record:1": { permissions: ["medical_record:read"] } },
+};
+
 /**
  * Doctors work on the medical records of their own department, a reader has a role on comment 5,
- * and an updater may update everything.
+ * an updater may update everything, and a member has a role in the tenant acme.
  */
 function policy({ user, action, resource }: Check): boolean {
   if (user.key === "updater") {
     return action === "update";
+  }
+  if (user.key === "member") {
+    return resource.tenant === "acme";
   }
   if (resource.type === "comment") {
     return user.key === "reader" && resource.key === "5";
@@ -49,7 +57,7 @@ function policy({ user, action, resource }: Check): boolean {
 
 describe("automatic checks against PostgreSQL", () => {
   beforeAll(async () => {
-    pdp = await startStubPdp({}, [], policy);
+    pdp = await startStubPdp(permissions, [], policy);
     prisma = extend(pdp.url);
   });
 
@@ -62,6 +70,7 @@ describe("automatic checks against PostgreSQL", () => {
       ],
     });
     pdp.checkBodies.length = 0;
+    pdp.bulkRequests.length = 0;
   });
 
   afterAll(async () => {
@@ -126,5 +135,22 @@ describe("automatic checks against PostgreSQL", () => {
       PermitError,
     );
     await expect(base.medicalRecord.count()).resolves.toBe(2);
+  });
+
+  it("checks in the default tenant of the extension", async () => {
+    const acme = extend(pdp.url, { defaultTenant: "acme" }).$forUser("member");
+    const other = extend(pdp.url, { defaultTenant: "other" }).$forUser("member");
+    const records = await acme.medicalRecord.findMany({ orderBy: { id: "asc" } });
+
+    expect(records).toHaveLength(2);
+    await expect(
+      acme.$permit.filterQueryResults("read", "medical_record", records),
+    ).resolves.toStrictEqual([records[0]]);
+    expect(pdp.bulkRequests[0]?.map(({ resource }) => resource)).toStrictEqual([
+      { type: "medical_record", key: "1", tenant: "acme" },
+      { type: "medical_record", key: "2", tenant: "acme" },
+    ]);
+    await expect(other.medicalRecord.findMany()).rejects.toThrow(PermitError);
+    await expect(prisma.$forUser("member").medicalRecord.findMany()).rejects.toThrow(PermitError);
   });
 });

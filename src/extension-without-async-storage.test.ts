@@ -60,7 +60,9 @@ describe("without AsyncLocalStorage", () => {
       query,
     });
 
-    expect(check.mock.calls).toStrictEqual([["alice", "read", { type: "document" }, undefined]]);
+    expect(check.mock.calls).toStrictEqual([
+      ["alice", "read", { type: "document", tenant: "default" }, undefined],
+    ]);
     expect(query).toHaveBeenCalledTimes(1);
   });
 

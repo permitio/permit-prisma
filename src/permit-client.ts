@@ -179,17 +179,18 @@ export class PermitClient implements IPermitClient {
     return allowedKeys;
   }
 
-  /** Keeps the records the user may perform the action on, with one bulk check. */
+  /** Keeps the records the user may perform the action on in the tenant, with one bulk check. */
   async filterObjects<T extends FilterableResource>(
     user: User,
     action: Action,
     resources: T[],
+    tenant = "default",
   ): Promise<T[]> {
     await this.ensureInitialized();
     const checks = resources.map((resource) => ({
       user,
       action,
-      resource: `${resource.type}:${String(resource.id)}`,
+      resource: { type: resource.type, key: String(resource.id), tenant },
     }));
     const results = await this.permitInstance.bulkCheck(checks);
     return resources.filter((_resource, index) => results[index] === true);

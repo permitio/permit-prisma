@@ -196,7 +196,7 @@ describe(createPermitClientExtension, () => {
       expect(sdk.check).toHaveBeenCalledWith(
         "u1",
         "read",
-        { type: "blog_post", key: "p1", attributes: { id: "p1" } },
+        { type: "blog_post", tenant: "default", key: "p1", attributes: { id: "p1" } },
         undefined,
       );
       expect(query).toHaveBeenCalledWith({ where: { id: "p1" } });
@@ -216,15 +216,32 @@ describe(createPermitClientExtension, () => {
         [
           "u1",
           "update",
-          { type: "blog_post", key: "p1", attributes: { id: "p1", status: "open" } },
+          {
+            type: "blog_post",
+            tenant: "default",
+            key: "p1",
+            attributes: { id: "p1", status: "open" },
+          },
           undefined,
         ],
         [
           "u1",
           "create",
-          { type: "blog_post", attributes: { id: "p1", title: "First" } },
+          { type: "blog_post", tenant: "default", attributes: { id: "p1", title: "First" } },
           undefined,
         ],
+      ]);
+    });
+
+    it("checks in the configured tenant", async () => {
+      const run = extension({ defaultTenant: "acme" }).as("u1");
+      await run("BlogPost", "upsert", { create: {} });
+
+      const resource = { type: "blog_post", tenant: "acme" };
+
+      expect(sdk.check.mock.calls).toStrictEqual([
+        ["u1", "update", resource, undefined],
+        ["u1", "create", resource, undefined],
       ]);
     });
 
@@ -236,7 +253,7 @@ describe(createPermitClientExtension, () => {
       expect(sdk.check).toHaveBeenCalledWith(
         "u1",
         "create",
-        { type: "article", attributes: { title: "T" } },
+        { type: "article", tenant: "default", attributes: { title: "T" } },
         undefined,
       );
     });
@@ -285,7 +302,7 @@ describe(createPermitClientExtension, () => {
       await forUser("alice").run("Document", "findFirst");
 
       expect(sdk.check.mock.calls).toStrictEqual([
-        ["alice", "read", { type: "document" }, undefined],
+        ["alice", "read", { type: "document", tenant: "default" }, undefined],
       ]);
     });
 

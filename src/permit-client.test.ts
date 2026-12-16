@@ -156,15 +156,25 @@ describe(PermitClient, () => {
     it("sends one bulk check of the records' keys and keeps the allowed records", async () => {
       sdk.bulkCheck.mockResolvedValueOnce([true, false, true]);
       const records = [1, 2, 3].map((id) => ({ type: "document", id, title: `Title ${id}` }));
+      const document = { type: "document", tenant: "default" };
 
       await expect(client().filterObjects("u1", "read", records)).resolves.toStrictEqual([
         records[0],
         records[2],
       ]);
       expect(sdk.bulkCheck).toHaveBeenCalledExactlyOnceWith([
-        { user: "u1", action: "read", resource: "document:1" },
-        { user: "u1", action: "read", resource: "document:2" },
-        { user: "u1", action: "read", resource: "document:3" },
+        { user: "u1", action: "read", resource: { ...document, key: "1" } },
+        { user: "u1", action: "read", resource: { ...document, key: "2" } },
+        { user: "u1", action: "read", resource: { ...document, key: "3" } },
+      ]);
+    });
+
+    it("checks in the given tenant, and keeps a key with a colon whole", async () => {
+      sdk.bulkCheck.mockResolvedValueOnce([true]);
+      await client().filterObjects("u1", "read", [{ type: "document", id: "a:b" }], "acme");
+
+      expect(sdk.bulkCheck).toHaveBeenCalledExactlyOnceWith([
+        { user: "u1", action: "read", resource: { type: "document", key: "a:b", tenant: "acme" } },
       ]);
     });
   });
