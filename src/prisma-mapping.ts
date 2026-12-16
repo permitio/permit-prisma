@@ -1,4 +1,5 @@
 import type { DataModelField } from "#src/field-masking.js";
+import { readNumbers } from "#src/pdp-values.js";
 import type { Attributes } from "#src/permission-models.js";
 
 /** The parts of a Prisma operation's arguments the extension reads. */
@@ -131,7 +132,7 @@ function valuesOf(
     if (field.kind !== "object" && !isAbsent(entry)) {
       const known = valueOf(field, entry, clause);
       if (known !== undefined) {
-        values[field.name] = known.value;
+        values[field.name] = readNumbers(field.name, field.type, known.value);
       }
     }
   }

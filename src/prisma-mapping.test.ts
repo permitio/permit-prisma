@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { PermitError } from "#src/errors.js";
 import type { DataModelField } from "#src/field-masking.js";
+import { toPdpAttributes } from "#src/pdp-values.js";
 import {
   checksOf,
   getResourceIdForSync,
@@ -201,6 +203,62 @@ describe(checksOf, () => {
       tags: ["a"],
       notes: { set: 1 },
     });
+  });
+
+  it.each([
+    ["price", "5", "5"],
+    ["price", "-5.25", "-5.25"],
+    ["price", "+5", "5"],
+    ["price", "005", "5"],
+    ["price", ".5", "0.5"],
+    ["price", "-.5", "-0.5"],
+    ["price", "5.", "5"],
+    ["price", "1E-2", "1E-2"],
+    ["price", "5.00", "5.00"],
+    ["price", "1e+3", "1e+3"],
+    ["price", "5_0", "50"],
+    ["price", "12345678901234567890.123456789", "12345678901234567890.123456789"],
+    ["price", ["5", ["0.1"], 3], "[5,[0.1],3]"],
+    ["views", "5", "5"],
+    ["views", "-05", "-5"],
+    ["views", "+9007199254740993", "9007199254740993"],
+    ["department", "5", '"5"'],
+    ["notes", "5", '"5"'],
+  ])("sends %s given as the string %j as %s", (name, text, json) => {
+    const sent = [
+      attributes("create", { data: { [name]: text } }),
+      attributes("findMany", { where: { [name]: { equals: text } } }),
+    ].map((values) => JSON.stringify(toPdpAttributes({ values })));
+
+    const expected = `{"values":{"${name}":${json}}}`;
+
+    expect(sent).toStrictEqual([expected, expected]);
+  });
+
+  it.each([
+    ["price", "Decimal", "abc"],
+    ["price", "Decimal", ""],
+    ["price", "Decimal", "."],
+    ["price", "Decimal", " 5 "],
+    ["price", "Decimal", "0x10"],
+    ["price", "Decimal", "1,5"],
+    ["price", "Decimal", "NaN"],
+    ["views", "BigInt", "0.1"],
+    ["views", "BigInt", "1e3"],
+    ["views", "BigInt", ""],
+  ])("refuses %s, a %s, given as the string %j", (name, type, text) => {
+    expect(() => attributes("findMany", { where: { [name]: text } })).toThrow(
+      new PermitError(
+        `The attribute "${name}" has the value "${text}", which is no ${type}, so it can't be ` +
+          "sent to Permit.",
+      ),
+    );
+  });
+
+  it("takes the key from a BigInt id given as a string", () => {
+    const bigIntId = [{ name: "id", kind: "scalar", type: "BigInt" }];
+
+    expect(checksOf("findFirst", { where: { id: "+007" } }, bigIntId)[0]?.key).toBe("7");
   });
 
   it("sends Prisma's null values", () => {

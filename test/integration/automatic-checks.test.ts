@@ -222,6 +222,7 @@ describe("automatic checks against PostgreSQL", () => {
       id: 2n,
       balance: 9_223_372_036_854_775_807n,
       limit: new Prisma.Decimal("1200.50"),
+      tiers: [new Prisma.Decimal("0.1")],
       rate: 1.5,
       seal: new Uint8Array([1, 2, 255]),
       openedAt: new Date(0),
@@ -231,10 +232,34 @@ describe("automatic checks against PostgreSQL", () => {
 
     expect(pdp.bodies).toStrictEqual([
       '{"user":{"key":"accountant"},"action":"create","resource":{"type":"account","attributes":{' +
-        '"id":2,"balance":9223372036854775807,"limit":1200.5,"rate":1.5,"seal":"AQL/",' +
+        '"id":2,"balance":9223372036854775807,"limit":1200.5,"tiers":[0.1],"rate":1.5,"seal":"AQL/",' +
         '"openedAt":"1970-01-01T00:00:00.000Z","notes":null},"tenant":"default"},"context":{}}',
     ]);
     expect(account).toStrictEqual({ ...data, notes: null });
+  });
+
+  it("sends a string in a Decimal or BigInt field as the number Prisma stores", async () => {
+    const { account } = prisma.$forUser("accountant");
+    const data = { id: "+2", balance: "005", limit: ".50", tiers: { set: ["1e3", "1_000.5"] } };
+    const stored = await account.create({ data: data as never });
+    const found = await account.findMany({
+      where: { id: "02" as never, balance: { equals: "5" as never }, limit: { equals: "0.5" } },
+    });
+
+    expect(found).toStrictEqual([stored]);
+    expect(stored).toMatchObject({
+      id: 2n,
+      balance: 5n,
+      limit: new Prisma.Decimal("0.5"),
+      tiers: [new Prisma.Decimal(1000), new Prisma.Decimal("1000.5")],
+    });
+    expect(pdp.bodies).toStrictEqual([
+      '{"user":{"key":"accountant"},"action":"create","resource":{"type":"account",' +
+        '"attributes":{"id":2,"balance":5,"limit":0.50,"tiers":[1e3,1000.5]},' +
+        '"tenant":"default"},"context":{}}',
+      '{"user":{"key":"accountant"},"action":"read","resource":{"type":"account","key":"2",' +
+        '"attributes":{"id":2,"balance":5,"limit":0.5},"tenant":"default"},"context":{}}',
+    ]);
   });
 
   it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
