@@ -5,6 +5,7 @@ import type { IPermitClient } from "#src/permit-client-interface.js";
 import type { IPermitConfig } from "#src/permit-config.js";
 import { PermitError } from "#src/errors.js";
 import { logger } from "#src/logger.js";
+import { toPdpAttributes } from "#src/pdp-values.js";
 
 export type UserPermissions = Awaited<ReturnType<Permit["getUserPermissions"]>>;
 export type ResourceInstance = Awaited<ReturnType<Permit["api"]["resourceInstances"]["create"]>>;
@@ -17,6 +18,14 @@ export interface FilterableResource {
 
 function describe(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** The user or resource with the values of its attributes as the PDP gets them. */
+function toPdp<T extends { attributes?: Attributes }>(subject: string | T): string | T {
+  if (typeof subject === "string" || subject.attributes === undefined) {
+    return subject;
+  }
+  return { ...subject, attributes: toPdpAttributes(subject.attributes) };
 }
 
 function errorMessage(error: unknown): string {
@@ -92,16 +101,20 @@ export class PermitClient implements IPermitClient {
    * Asks the PDP whether a user may perform an action on a resource.
    *
    * @returns The PDP's answer; `false` when the check fails, unless `throwOnError` is set.
-   * @throws PermitError when the check fails and `throwOnError` is set.
+   * @throws PermitError when the check fails and `throwOnError` is set, and for an attribute that
+   * is NaN or infinite.
    */
   async check(user: User, action: Action, resource: Resource, context?: Context): Promise<boolean> {
+    const pdpUser = toPdp(user);
+    const pdpResource = toPdp(resource);
+    const pdpContext = context === undefined ? undefined : toPdpAttributes(context);
     try {
       await this.ensureInitialized();
       this.debug(
-        `[Permit] Checking permission for user=${describe(user)}, action=${action}, ` +
-          `resource=${describe(resource)}`,
+        `[Permit] Checking permission for user=${describe(pdpUser)}, action=${action}, ` +
+          `resource=${describe(pdpResource)}`,
       );
-      const allowed = await this.permitInstance.check(user, action, resource, context);
+      const allowed = await this.permitInstance.check(pdpUser, action, pdpResource, pdpContext);
       this.debug(`Permission result: ${allowed ? "ALLOWED" : "DENIED"}`);
       return allowed;
     } catch (error) {
@@ -157,7 +170,8 @@ export class PermitClient implements IPermitClient {
   }
 
   /**
-   * Lists the keys of the instances of a resource type the user may perform an action on.
+   * Lists the keys of the instances of a resource type the user may perform an action on. An
+   * instance key with a colon is left out: `type:key` can't name it.
    *
    * @throws when the PDP lookup fails.
    */
@@ -167,10 +181,11 @@ export class PermitClient implements IPermitClient {
 
     const allowedKeys: string[] = [];
     for (const [instance, granted] of Object.entries(permissions)) {
-      const [type, key] = instance.split(":");
+      const [type, key, ...rest] = instance.split(":");
       if (
         type === resourceType &&
         key !== undefined &&
+        rest.length === 0 &&
         granted.permissions.includes(`${resourceType}:${action}`)
       ) {
         allowedKeys.push(key);
@@ -179,17 +194,19 @@ export class PermitClient implements IPermitClient {
     return allowedKeys;
   }
 
-  /** Keeps the records the user may perform the action on, with one bulk check. */
+  /** Keeps the records the user may perform the action on in the tenant, with one bulk check. */
   async filterObjects<T extends FilterableResource>(
     user: User,
     action: Action,
     resources: T[],
+    tenant = "default",
   ): Promise<T[]> {
     await this.ensureInitialized();
+    const pdpUser = toPdp(user);
     const checks = resources.map((resource) => ({
-      user,
+      user: pdpUser,
       action,
-      resource: `${resource.type}:${String(resource.id)}`,
+      resource: { type: resource.type, key: String(resource.id), tenant },
     }));
     const results = await this.permitInstance.bulkCheck(checks);
     return resources.filter((_resource, index) => results[index] === true);
@@ -209,7 +226,7 @@ export class PermitClient implements IPermitClient {
         resource: resourceType,
         key: resourceKey,
         tenant,
-        attributes,
+        attributes: toPdpAttributes(attributes),
       });
       this.debug(`Synced resource instance: ${instance} to Permit`);
       return result;
@@ -229,7 +246,7 @@ export class PermitClient implements IPermitClient {
     const instance = `${resourceType}:${resourceKey}`;
     try {
       const result = await this.permitInstance.api.resourceInstances.update(instance, {
-        attributes,
+        attributes: toPdpAttributes(attributes),
       });
       this.debug(`Updated resource instance: ${instance} in Permit`);
       return result;

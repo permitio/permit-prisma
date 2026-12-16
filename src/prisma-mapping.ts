@@ -1,11 +1,6 @@
+import type { DataModelField } from "#src/field-masking.js";
+import { readNumbers, toPdpAttributes } from "#src/pdp-values.js";
 import type { Attributes } from "#src/permission-models.js";
-
-/** A resource as the extension sends it to the PDP: a type, and a key and attributes if known. */
-export interface ResourceObject {
-  type: string;
-  key?: string;
-  attributes?: Attributes;
-}
 
 /** The parts of a Prisma operation's arguments the extension reads. */
 export interface QueryArgs {
@@ -69,62 +64,194 @@ export function mapModelToResourceType(model: string, mapping?: Record<string, s
   return model.replaceAll(/(?<lower>[a-z])(?<upper>[A-Z])/gu, "$<lower>_$<upper>").toLowerCase();
 }
 
+/** A check an operation must pass: an action on a resource of the queried model. */
+export interface OperationCheck {
+  action: string;
+  key?: string;
+  attributes?: Attributes;
+  /** Set for the check with the values that an update leaves the record with. */
+  afterWrite?: true;
+}
+
+/** The operations that only add records, whose `data` is all there is to check. */
+const CREATE_OPERATIONS = new Set(["create", "createMany", "createManyAndReturn"]);
+
+/** The operations that write values to records that exist. */
+const UPDATE_OPERATIONS = new Set(["update", "updateMany", "updateManyAndReturn", "upsert"]);
+
+/** Whether Prisma reads the value as absent: `undefined` or `Prisma.skip`. */
+function isAbsent(value: unknown): boolean {
+  return Object.prototype.toString.call(value) === "[object Undefined]";
+}
+
 /**
- * Reads the key of the record a query targets from its `where` clause.
- *
- * @param where - The query's `where` clause.
- * @returns `where.id`, else the first scalar value in `where`, else `undefined`.
+ * Whether a value is an object that can hold a filter (`{ gte: 5 }`) or an update
+ * (`{ increment: 5 }`), and not a value itself: a Date, a Decimal, bytes or a Prisma null.
  */
-export function getResourceId(where: unknown): string | undefined {
-  if (!isRecord(where)) {
+function isWrapper(value: unknown): value is Record<string, unknown> {
+  return (
+    Object.prototype.toString.call(value) === "[object Object]" &&
+    !("_getNamespace" in (value as object))
+  );
+}
+
+/**
+ * Reads the value that an entry of a query gives its field. `{ equals: x }` in `where` and
+ * `{ set: x }` in `data` give it x if they say nothing else: with `mode: "insensitive"`, other
+ * values match too. In a Json field, an object in `data` is the value itself.
+ *
+ * @returns The value in a `value` property, or `undefined` if the entry gives none.
+ */
+function valueOf(
+  { type }: DataModelField,
+  entry: unknown,
+  clause: "where" | "data",
+): { value: unknown } | undefined {
+  if (!isWrapper(entry) || (type === "Json" && clause === "data")) {
+    return { value: entry };
+  }
+  const value = entry[clause === "where" ? "equals" : "set"];
+  if (Object.keys(entry).length !== 1 || isAbsent(value)) {
     return undefined;
   }
-  const values = where["id"] === undefined ? Object.values(where) : [where["id"]];
-  for (const value of values) {
-    if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") {
-      return String(value);
+  const isJsonObject = type === "Json" && Object.getPrototypeOf(value) === Object.prototype;
+  return isWrapper(value) && !isJsonObject ? undefined : { value };
+}
+
+/**
+ * Reads the values that a clause of a query gives the fields of its records. Filters, relations,
+ * composite types, `AND`, `OR`, `NOT` and compound keys give no field a value, so they are left
+ * out.
+ */
+function valuesOf(
+  fields: readonly DataModelField[],
+  clause: "where" | "data",
+  entries: unknown,
+): Attributes {
+  const values: Attributes = {};
+  if (!isWrapper(entries)) {
+    return values;
+  }
+  for (const field of fields) {
+    const entry = entries[field.name];
+    if (field.kind !== "object" && !isAbsent(entry)) {
+      const known = valueOf(field, entry, clause);
+      if (known !== undefined) {
+        values[field.name] = readNumbers(field.name, field.type, known.value);
+      }
     }
   }
-  return undefined;
+  return values;
 }
 
 /**
- * Reads the attributes a check sends with the resource.
- *
- * @param args - The query's arguments.
- * @returns A copy of `data` for writes, else of `where`, else an empty object.
+ * Reads the values that an update leaves its records with: those in `data`, and those in `where`
+ * that `data` doesn't write. A field whose new value isn't in the query, as with
+ * `{ increment: 5 }`, is left out. Writing a relation writes its foreign key, which Prisma's data
+ * model doesn't name, so then only `id` is taken from `where`.
  */
-export function extractAttributes(args?: QueryArgs): Attributes {
-  if (isRecord(args?.data)) {
-    return { ...args.data };
+function valuesAfter(
+  fields: readonly DataModelField[],
+  where: Attributes,
+  data: unknown,
+): Attributes {
+  if (!isWrapper(data)) {
+    return where;
   }
-  if (isRecord(args?.where)) {
-    return { ...args.where };
+  const written = valuesOf(fields, "data", data);
+  const writesRelation = fields.some(
+    ({ name, kind }) => kind === "object" && !isAbsent(data[name]),
+  );
+  const values: Attributes = {};
+  for (const { name } of fields) {
+    const isWritten = !isAbsent(data[name]);
+    const source = isWritten ? written : where;
+    const isKnown = isWritten || name === "id" || !writesRelation;
+    if (isKnown && Object.hasOwn(source, name)) {
+      values[name] = source[name];
+    }
   }
-  return {};
+  return values;
 }
 
-/**
- * Builds the resource a query is checked against.
- *
- * @param resourceType - The Permit resource type.
- * @param args - The query's arguments, which give the key and the attributes.
- * @returns The resource, with a key and attributes when the arguments have them.
- */
-export function createResourceObject(
-  resourceType: string,
-  args: QueryArgs | undefined,
-): ResourceObject {
-  const key = getResourceId(args?.where);
-  const attributes = extractAttributes(args);
-  const resource: ResourceObject = { type: resourceType };
-  if (key !== undefined) {
-    resource.key = key;
+/** Whether the PDP gets the same values for both. */
+function isSame(some: Attributes, other: Attributes): boolean {
+  return JSON.stringify(toPdpAttributes(some)) === JSON.stringify(toPdpAttributes(other));
+}
+
+/** The check of an action on the record, or the records, with these values. */
+function checkOf(action: string, attributes: Attributes, hasKey: boolean): OperationCheck {
+  const check: OperationCheck = { action };
+  const { id } = attributes;
+  if (hasKey && (typeof id === "string" || typeof id === "number" || typeof id === "bigint")) {
+    check.key = String(id);
   }
   if (Object.keys(attributes).length > 0) {
-    resource.attributes = attributes;
+    check.attributes = attributes;
   }
-  return resource;
+  return check;
+}
+
+/**
+ * Lists the checks that an operation must pass, all of them.
+ *
+ * A create is checked with the values it writes. Any other operation is checked with the values
+ * that `where` gives the records it touches, and `id` is the key: it is the one field that
+ * resource sync names an instance by. An update that changes these values is checked with the new
+ * ones too. An `upsert` is checked as an update and as a create.
+ *
+ * @param operation - The Prisma operation, such as `findMany` or `create`.
+ * @param args - The query's arguments.
+ * @param fields - The fields of the queried model.
+ */
+export function checksOf(
+  operation: string,
+  args: QueryArgs,
+  fields: readonly DataModelField[],
+): OperationCheck[] {
+  const action = mapOperationToAction(operation);
+  if (CREATE_OPERATIONS.has(operation)) {
+    return [checkOf(action, valuesOf(fields, "data", args.data), false)];
+  }
+  const isUpsert = operation === "upsert";
+  const where = valuesOf(fields, "where", args.where);
+  const checks = [checkOf(action, where, true)];
+  if (UPDATE_OPERATIONS.has(operation)) {
+    const after = valuesAfter(fields, where, isUpsert ? args["update"] : args.data);
+    if (!isSame(where, after)) {
+      checks.push({ ...checkOf(action, after, true), afterWrite: true });
+    }
+  }
+  if (isUpsert) {
+    checks.push(...checksOf("create", { data: args["create"] }, fields));
+  }
+  return checks;
+}
+
+/** A whole number as `String()` writes it, so `01`, `1e3` and `1.0` are keys of no record. */
+const WHOLE_NUMBER = /^(?:0|-?[1-9]\d*)$/u;
+
+/**
+ * Converts the keys of resource instances to values of the model's `id` field.
+ *
+ * @param keys - The keys of the resource instances.
+ * @param idType - The Prisma type of the `id` field, such as `Int`.
+ * @returns Numbers for `Int`, bigints for `BigInt`, else the keys as they are. A key that is no
+ * 32-bit `Int` or 64-bit `BigInt` is left out: no record has it, and the database refuses it.
+ */
+export function toRecordIds(
+  keys: string[],
+  idType: string | undefined,
+): (string | number | bigint)[] {
+  if (idType !== "Int" && idType !== "BigInt") {
+    return keys;
+  }
+  const bits = idType === "Int" ? 32 : 64;
+  return keys
+    .filter((key) => WHOLE_NUMBER.test(key))
+    .map(BigInt)
+    .filter((id) => BigInt.asIntN(bits, id) === id)
+    .map((id) => (idType === "Int" ? Number(id) : id));
 }
 
 /**

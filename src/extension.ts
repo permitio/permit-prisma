@@ -16,13 +16,13 @@ import {
   RECORD_OPERATIONS,
   validateFieldMasking,
 } from "#src/field-masking.js";
-import type { MaskingContext } from "#src/field-masking.js";
+import type { DataModel, MaskingContext } from "#src/field-masking.js";
 import { logger } from "#src/logger.js";
 import {
-  createResourceObject,
+  checksOf,
   getResourceIdForSync,
   mapModelToResourceType,
-  mapOperationToAction,
+  toRecordIds,
 } from "#src/prisma-mapping.js";
 import type { QueryArgs } from "#src/prisma-mapping.js";
 import { UserContext } from "#src/user-context.js";
@@ -43,6 +43,8 @@ interface ExtensionState {
   config: PermitExtensionConfig;
   permitClient: PermitClient;
   users: UserContext;
+  /** The fields of the models and their types, for `enableAutomaticChecks`. */
+  dataModel: DataModel | undefined;
   masking: MaskingContext | undefined;
 }
 
@@ -52,8 +54,8 @@ function debug(config: PermitExtensionConfig, message: string): void {
   }
 }
 
-function describe(value: unknown): string {
-  return typeof value === "string" ? value : JSON.stringify(value);
+function tenantOf(config: PermitExtensionConfig): string {
+  return config.defaultTenant ?? "default";
 }
 
 async function filterFindMany(
@@ -61,19 +63,18 @@ async function filterFindMany(
   user: User,
   { model, args, query }: OperationParams,
 ): Promise<unknown> {
-  const { config, permitClient } = state;
+  const { config, permitClient, dataModel } = state;
   const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
-  const allowedIds = await permitClient.getAllowedResourceIds(user, resourceType, "read");
+  const allowedKeys = await permitClient.getAllowedResourceIds(user, resourceType, "read");
+  const idField = dataModel?.models[model]?.fields.find((field) => field.name === "id");
+  const allowedIds = toRecordIds(allowedKeys, idField?.type);
   if (allowedIds.length === 0) {
     debug(config, `[Permit] ReBAC filter: user has no access to any ${resourceType}`);
     return [];
   }
   const idFilter = { id: { in: allowedIds } };
   args.where = args.where === undefined ? idFilter : { AND: [args.where, idFilter] };
-  debug(
-    config,
-    `[Permit] ReBAC filter applied to ${model}, allowed IDs: ${JSON.stringify(allowedIds)}`,
-  );
+  debug(config, `[Permit] ReBAC filter applied to ${model}, allowed IDs: ${allowedIds.join(", ")}`);
   return query(args);
 }
 
@@ -84,16 +85,38 @@ function enforce(config: PermitExtensionConfig, allowed: boolean, denial: string
   }
 }
 
+/** Asks the PDP whether the user may run the operation, and throws if not. */
+async function enforceOperation(
+  { config, permitClient, dataModel }: ExtensionState,
+  user: User,
+  { model, operation, args }: OperationParams,
+): Promise<void> {
+  const type = mapModelToResourceType(model, config.resourceTypeMapping);
+  const fields = dataModel?.models[model]?.fields ?? [];
+  for (const { action, afterWrite, ...described } of checksOf(operation, args, fields)) {
+    const resource = { type, ...described, tenant: tenantOf(config) };
+    const values = afterWrite === true ? " with the values it writes" : "";
+    enforce(
+      config,
+      // oxlint-disable-next-line eslint/no-await-in-loop -- a denial makes the next check needless
+      await permitClient.check(user, action, resource),
+      `Permission denied: User ${userKey(user)} is not allowed to perform ${action} operation ` +
+        `on ${resourceLabel(resource)} resource${values}`,
+    );
+  }
+}
+
 /** The `attributes` field of a returned record, the attributes a synced instance gets. */
 function recordAttributes(result: unknown): Attributes {
   if (typeof result !== "object" || result === null || !("attributes" in result)) {
     return {};
   }
   const { attributes } = result;
-  if (typeof attributes !== "object" || attributes === null || Array.isArray(attributes)) {
+  // Only a JSON object holds attributes, not a Decimal or Bytes.
+  if (Object.prototype.toString.call(attributes) !== "[object Object]") {
     return {};
   }
-  return { ...attributes };
+  return { ...(attributes as Attributes) };
 }
 
 /** Syncs the instance a create, update or delete wrote to Permit, once the write has run. */
@@ -109,7 +132,7 @@ async function syncResource(
     return;
   }
   debug(config, `[Permit] Syncing ${operation} of ${resourceType}:${resourceKey} to Permit`);
-  const tenant = config.defaultTenant ?? "default";
+  const tenant = tenantOf(config);
   const attributes = recordAttributes(result);
   if (operation === "create") {
     await permitClient.syncResourceInstanceCreate(resourceType, resourceKey, tenant, attributes);
@@ -153,32 +176,17 @@ async function checkAndRun(
     return filterFindMany(state, user, params);
   }
 
-  const action = mapOperationToAction(operation);
-  const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
-  const resource = createResourceObject(resourceType, args);
-  debug(
-    config,
-    `[Permit] Checking permission: ${describe(user)} -> ${action} -> ${describe(resource)}`,
-  );
-  enforce(
-    config,
-    await permitClient.check(user, action, resource),
-    `Permission denied: User ${userKey(user)} is not allowed to perform ${action} operation ` +
-      `on ${resourceLabel(resource)} resource`,
-  );
+  await enforceOperation(state, user, params);
 
   const result = await query(args);
   if (
     (config.enableResourceSync === true || config.enableAttributeSync === true) &&
     ["create", "update", "delete"].includes(operation)
   ) {
+    const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
     await syncResource(config, permitClient, operation, resourceType, result);
   }
   return result;
-}
-
-function tenantOf(config: PermitExtensionConfig): string {
-  return config.defaultTenant ?? "default";
 }
 
 /**
@@ -330,7 +338,8 @@ function maskingContext(
  * @param config - The Permit connection and which checks, filters, syncs and masks to run.
  * @returns The extension, for `prisma.$extends(...)`.
  * @throws TypeError when `permitConfig` has a token or URL the Permit SDK rejects.
- * @throws Error from `$extends` when `fieldMasking` names a model or field the schema lacks.
+ * @throws Error from `$extends` when the client has no data model to check, filter or mask by,
+ * and when `fieldMasking` names a model or field the schema lacks.
  */
 export function createPermitClientExtension(config: PermitExtensionConfig) {
   const permitClient = new PermitClient(config.permitConfig);
@@ -341,6 +350,7 @@ export function createPermitClientExtension(config: PermitExtensionConfig) {
       config,
       permitClient,
       users,
+      dataModel: config.enableAutomaticChecks === true ? readDataModel(client) : undefined,
       masking: maskingContext(config, client),
     };
     const extend = (currentUser: () => User | undefined) => {
@@ -417,7 +427,12 @@ export function createPermitClientExtension(config: PermitExtensionConfig) {
                 id: result.id,
                 result,
               })) satisfies (FilterableResource & { result: T })[];
-              const allowed = await permitClient.filterObjects(user, action, resources);
+              const allowed = await permitClient.filterObjects(
+                user,
+                action,
+                resources,
+                tenantOf(config),
+              );
               return allowed.map((resource) => resource.result);
             },
           },
