@@ -117,30 +117,44 @@ A check describes the records that the query touches:
 - **Type:** the model name in snake case (`medical_record`), or its `resourceTypeMapping`.
 - **Key:** `where.id`, if it is a value. Any other query, such as one with `where: { postId: 5 }` or
   `where: { id: { in: [1, 2] } }`, is checked on the resource type, not on a record.
-- **Attributes:** the values in `where`, such as `department: "cardiology"`. Filters (`{ gte: 5 }`,
-  `OR`, `NOT`, related records) aren't sent. With a key, the PDP also uses the attributes that
-  Permit has for that resource instance. A `create` sends its `data` instead.
+- **Attributes:** the values in `where`, such as `department: "cardiology"` or
+  `department: { equals: "cardiology" }`. Other filters (`{ gte: 5 }`, `OR`, `NOT`, related records)
+  aren't sent. With a key, the PDP also uses the attributes that Permit has for that resource
+  instance. A `create` sends the values in its `data` instead.
 - **Tenant:** `defaultTenant`. To check in another tenant, call `prisma.$permit.check()` with a
   `tenant` in the resource; without one, it uses the tenant `default`.
 
-The PDP gets a `BigInt` or `Decimal` as an exact number, a `Date` as an ISO 8601 string and
-`Bytes` as base64. A `Float` that is NaN or infinite is left out, and a `Decimal` that is throws
-`PermitError`. If a policy compares numbers:
+An `update`, `updateMany`, `updateManyAndReturn` or `upsert` must be allowed on the record before
+the write and after it:
 
-- Don't pass a `BigInt` or `Decimal` field as a string. It stays a string, and the PDP orders every
-  string above every number.
-- The PDP compares decimals of up to 15 digits exactly, and rounds longer ones.
+1. The first check sends the values in `where`.
+2. If `data` writes other values, a second check sends the values in `where` with those in `data` in
+   their place. For an `upsert`, these are the values in `update`.
+3. For an `upsert`, a third check asks for the `create` action with the values in `create`.
 
-Automatic checks don't cover:
+So if your policy lets authors update drafts only, an author can't publish a draft with an `update`:
+the published record isn't a draft. To allow it, let authors update published records too.
 
-- Related records that a query loads with `include` or `select`, or writes with a nested write.
-  Only the model you query is checked.
-- Raw queries (`$queryRaw`, `$executeRaw`).
-- The values that an `update` writes. The check decides which records the user may update, not
-  what they may change them to.
-- The values of the records in a `createMany` with a list. Its check has no attributes.
-- The tenant of the records. The query isn't limited to `defaultTenant`: filter on your tenant
-  field in `where`.
+The second check leaves out a field whose new value isn't in the query, such as
+`views: { increment: 1 }`. If your policy uses the field, write its value: `views: 5` or
+`views: { set: 5 }`. If `data` writes a relation, the second check sends only the `id` and the
+values in `data`.
+
+The PDP gets a `BigInt` or `Decimal` as a number with all its digits, also if you pass it as a
+string, a `Date` as an ISO 8601 string and `Bytes` as base64. A check with a number that is NaN or
+infinite throws `PermitError`. The PDP compares decimals of up to 15 digits exactly, and rounds
+longer ones.
+
+Automatic checks cover the top-level model of a query. Use `prisma.$permit.check()` for the rest:
+
+- **Related records:** check the records that a query loads with `include` or `select`, or writes
+  with a nested write.
+- **Raw queries:** check the user's permission before `$queryRaw` or `$executeRaw`.
+- **The records in a `createMany` list:** the automatic check covers the `create` action on the
+  resource type. If your policy uses the attributes of each record, check each record.
+
+Checks run in `defaultTenant`. To limit a query to the records of one tenant, add your tenant field
+to `where`.
 
 A model whose id field isn't named `id` is checked on its resource type only. Data filtering and
 resource sync don't work for it.
@@ -188,47 +202,46 @@ record's resource instance is created, updated or deleted in Permit after it.
 
 ## Migrating from 0.0.x to 0.1.0
 
-- **`setUser()` is removed.** It set one user for every request on the client, so concurrent
-  requests could be checked as each other's user. In a server, replace `prisma.$permit.setUser(u)`
-  followed by queries on `prisma` with queries on `prisma.$forUser(u)`; in a middleware, wrap
-  the rest of the request in `prisma.$permit.withUser(u, next)`. In a script, keep a
+- **`setUser()` is removed.** Each request sets its own user with `prisma.$forUser(u)` or
+  `prisma.$permit.withUser(u, callback)`. In a server, replace `prisma.$permit.setUser(u)` followed
+  by queries on `prisma` with queries on `prisma.$forUser(u)`; in a middleware, wrap the rest of
+  the request in `prisma.$permit.withUser(u, next)`. In a script, keep a
   `const db = prisma.$forUser(u)` and query through it.
 - **A query with no user fails** with `PermitError` when `enableAutomaticChecks` is on, unless
-  its model or operation is excluded. It used to run unchecked.
+  its model or operation is excluded. Give each query a user, background jobs included.
 - **`enableAutoSync` and `accessControlModel` are removed**, and so is the `AccessControlModel`
   export. Replace `enableAutoSync` with `enableResourceSync` or `enableAttributeSync`, and delete
   `accessControlModel`: a check sends the record's key and attributes whenever the query has them,
   and `enableDataFiltering` needs no model setting. TypeScript reports the old options, but
   JavaScript ignores them, so a leftover `enableAutoSync: true` syncs nothing.
-- **`enableDataFiltering` always filters `findMany`.** It did nothing unless `accessControlModel`
-  was ReBAC. It keeps only records the user has a permission on as resource instances: a user
-  whose role is in the tenant gets an empty list, so turn it off if your roles are all there.
+- **`enableDataFiltering` filters `findMany` with every policy model.** It keeps only records the
+  user has a permission on as resource instances: a user whose role is in the tenant gets an empty
+  list, so turn it off if your roles are all there.
 - **`filterQueryResults()` returns the records you pass it**, not `{ type, id, attributes }`
   objects made from them.
-- **An `update` is checked with its `where`, not its `data`**, which holds the new values and not
-  those of the stored record. Put the attributes your policy uses in `where`.
-- **The record's key is `where.id` and nothing else.** A query without an `id` is checked on the
-  resource type. Another value in `where` could be taken for the key before.
-- **Filters in `where`, such as `{ amount: { gte: 5 } }`, aren't sent as attributes.** Only values
-  are.
-- **An `upsert` needs the `create` permission too**, not only `update`.
-- **Automatic checks and `filterQueryResults()` use `defaultTenant`.** They always used the tenant
-  `default`.
-- **A `Decimal` is sent as a number.** It was sent as text: `price >= 1000` allowed any price, and
-  `price <= 1000` refused every price. Change a policy that compares a `Decimal` with text. A check
-  with a `Decimal` that is NaN or infinite throws `PermitError`.
-- **Number ids and `BigInt` values work.** `enableDataFiltering` failed on a model with an `Int` or
-  `BigInt` id, and a checked query with a `BigInt` value threw.
-- **Resource sync takes attributes only from a JSON object.** For a `Decimal` or `Bytes` field named
-  `attributes`, it synced the value's internal fields.
+- **An `update` is checked with the values in `where`, and with the values that it writes.** Put the
+  attributes your policy uses in `where`. The PDP must allow the record before and after the write.
+  See [Automatic Checks](#automatic-checks).
+- **The record's key is `where.id`.** A query without an `id` is checked on the resource type, so the
+  user needs a permission on the type.
+- **Attributes are values.** Put a value in `where` for each attribute your policy uses, not a filter
+  such as `{ amount: { gte: 5 } }`.
+- **An `upsert` needs the `create` permission and the `update` permission.**
+- **Automatic checks and `filterQueryResults()` use `defaultTenant`.** If you set it, give your users
+  their roles in that tenant.
+- **A `Decimal` is sent as a number.** Change a policy that compares it with text.
+- **A number that is NaN or infinite can't be checked.** The query throws `PermitError`.
+- **`enableDataFiltering` works on models with an `Int` or `BigInt` id**, and checks work with
+  `BigInt` values.
+- **Resource sync takes attributes only from a JSON object** in the field named `attributes`.
 - **Resource sync checks before the write.** With `enableResourceSync` or `enableAttributeSync`,
-  a `create`, `update` or `delete` is checked before it runs and not again after it.
+  a `create`, `update` or `delete` is checked before it runs, and synced after it.
 - **The extension uses `permitio` 3**, not 2. If your code also uses `permitio`, or the SDK client
   that `prisma.$permit.client.getPermitInstance()` returns, follow the SDK's
   [migration guide](https://github.com/permitio/permit-node/blob/main/MIGRATION.md).
 - **A bad token or URL fails at startup.** `createPermitClientExtension()` throws `TypeError` for a
   `token` that is empty or contains whitespace, and for a `pdp` or `apiUrl` that is not an
-  `http://` or `https://` URL. 0.0.x accepted them.
+  `http://` or `https://` URL.
 - **Prisma 6 or 7**, and TypeScript 5.3 or later if you use TypeScript.
 - **ESM only, Node.js 22.13 or later** (`engines`). `import` works as before. `require()` needs
   Node.js 22.13 or later, which loads ES modules with it; Node.js 20 reached end of life in
@@ -298,10 +311,9 @@ the permission lookup fails. Aggregates that read no masked field run as usual.
 
 What masking does not cover:
 
-- `where`, `orderBy` and `cursor` on a masked field still work in record queries, so a user
-  can learn about a masked value by filtering or sorting on it. Exclude those fields from your
-  API's filter and sort options.
-- Raw queries (`$queryRaw`, `$executeRaw`) bypass the extension.
+- `where`, `orderBy` and `cursor` in record queries: they use the stored value. Exclude masked
+  fields from your API's filter and sort options.
+- The results of raw queries (`$queryRaw`, `$executeRaw`).
 - The extension doesn't ask the PDP for permissions that an ABAC condition on the record grants,
   so a field whose action is granted only that way is masked.
 
@@ -328,7 +340,7 @@ This extension supports three access control models from Permit.io:
 - Allow access if `user.department == document.department`
 - Allow updates if `document.status == "DRAFT"`
 
-**How it works with the extension**: Pass the user's attributes to `$forUser` or `withUser`. Each check sends the values in the query's `where`, or in the `data` of a `create`, as the resource's attributes.
+**How it works with the extension**: Pass the user's attributes to `$forUser` or `withUser`. Each check sends the values in the query's `where` or `data` as the resource's attributes. See [Automatic Checks](#automatic-checks).
 
 **Best for**: Dynamic rules that depend on context or data properties.
 
@@ -493,7 +505,7 @@ const records = await cardiologist.medicalRecord.findMany({
   where: { department: "cardiology" },
 });
 
-// Allowed, and only for a cardiology record: the check uses `where`, never `data`
+// Allowed: each record is a cardiology record before and after the update
 for (const { id } of records) {
   await cardiologist.medicalRecord.update({
     where: { id, department: "cardiology" },
@@ -511,8 +523,8 @@ await cardiologist.medicalRecord.findMany({ where: { department: "oncology" } })
 - The extension doesn't read the stored record before a check. Put every attribute the policy uses
   in `where`, as a value: the check passes for that value, and the query touches only records that
   have it.
-- An `update` or `delete` without the attribute in `where` is refused, unless Permit has the
-  attribute for that resource instance.
+- An `update` must be allowed with the values it writes, too: a cardiologist can't move a record to
+  another department.
 - For a runnable version, see `example/abac-medical-records.ts`.
 
 ### ReBAC Example: File and Folder Permission Hierarchy

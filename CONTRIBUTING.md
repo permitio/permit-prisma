@@ -21,7 +21,7 @@ version published less than 7 days ago (install a newer security fix with
 | `npm run format:check`     | oxfmt (`npm run format` rewrites the files)                                 |
 | `npm run typecheck`        | TypeScript, strict                                                          |
 | `npm test`                 | the unit tests (vitest); `npx vitest run --coverage` gates coverage         |
-| `npm run test:integration` | data filtering and field masking against PostgreSQL (see below)             |
+| `npm run test:integration` | the built package against PostgreSQL (see below)                            |
 | `npm run build`            | compiles `src/` to `dist/`                                                  |
 | `prek run --all-files`     | every hook: the above, plus actionlint, zizmor, gitleaks, shellcheck, typos |
 
@@ -35,9 +35,10 @@ Unit tests sit next to the code they test, as `*.test.ts`.
 
 ## Integration tests
 
-`test/integration/` runs the built package against PostgreSQL, with a stub PDP. `npm run test:integration` generates the Prisma Client, pushes the schema to
-`DATABASE_URL`, builds, type-checks the tests and runs them. Locally, with a throwaway
-PostgreSQL container (remove it with Docker when you are done):
+`test/integration/` runs the built package against PostgreSQL, with a stub PDP.
+`npm run test:integration` generates the Prisma Client, pushes the schema to `DATABASE_URL`,
+builds, type-checks the tests and runs them. Locally, with a throwaway PostgreSQL container (remove
+it with Docker when you are done):
 
 ```sh
 docker run -d --name permit-prisma-it-postgres -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:18

@@ -90,7 +90,7 @@ describe("automatic checks against PostgreSQL", () => {
     await pdp.close();
   });
 
-  it("refuses an update that only writes the value the policy asks for", async () => {
+  it("checks an update with the values in where", async () => {
     const { medicalRecord } = prisma.$forUser(cardiologist);
     const data = { department: "cardiology", content: "changed" };
 
@@ -106,7 +106,7 @@ describe("automatic checks against PostgreSQL", () => {
     });
   });
 
-  it("allows an update whose where has the value, and only on such a record", async () => {
+  it("runs an update on the records that where describes", async () => {
     const { medicalRecord } = prisma.$forUser(cardiologist);
     const department = "cardiology";
     const data = { content: "changed" };
@@ -196,7 +196,7 @@ describe("automatic checks against PostgreSQL", () => {
     ]);
   });
 
-  it("does not take another value of where for the record's key", async () => {
+  it("takes the record's key from where.id", async () => {
     await base.comment.deleteMany();
     await base.comment.createMany({
       data: [
@@ -214,7 +214,7 @@ describe("automatic checks against PostgreSQL", () => {
     await expect(base.comment.count()).resolves.toBe(2);
   });
 
-  it("refuses an upsert, which can create, to a user who may only update", async () => {
+  it("needs the create permission and the update permission for an upsert", async () => {
     const { medicalRecord } = prisma.$forUser("updater");
     const update = { content: "changed" };
     const create = { id: 3, department: "oncology", content: "new" };

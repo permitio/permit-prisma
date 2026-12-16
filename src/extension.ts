@@ -112,7 +112,7 @@ function recordAttributes(result: unknown): Attributes {
     return {};
   }
   const { attributes } = result;
-  // Only a JSON object holds attributes: spreading a Decimal or Bytes would sync its internals.
+  // Only a JSON object holds attributes, not a Decimal or Bytes.
   if (Object.prototype.toString.call(attributes) !== "[object Object]") {
     return {};
   }

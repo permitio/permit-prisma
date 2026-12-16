@@ -103,7 +103,7 @@ function toPdpValue(name: string, value: unknown): unknown {
 }
 
 /**
- * Converts attributes to values that JSON holds and the PDP compares correctly.
+ * Converts attributes to values that JSON holds and the PDP can compare.
  *
  * A BigInt or Decimal is a number with all its digits. Bytes are base64, and Prisma's null values
  * are `null`.
