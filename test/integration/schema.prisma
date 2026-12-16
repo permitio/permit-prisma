@@ -52,6 +52,7 @@ model Comment {
 model Account {
   id       BigInt    @id
   balance  BigInt
+  limit    Decimal?
   rate     Float?
   seal     Bytes?
   openedAt DateTime?

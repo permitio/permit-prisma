@@ -195,6 +195,7 @@ describe("automatic checks against PostgreSQL", () => {
     const data = {
       id: 2n,
       balance: 9_223_372_036_854_775_807n,
+      limit: new Prisma.Decimal("1200.50"),
       rate: Number.POSITIVE_INFINITY,
       seal: new Uint8Array([1, 2, 255]),
       openedAt: new Date(0),
@@ -204,18 +205,36 @@ describe("automatic checks against PostgreSQL", () => {
 
     expect(pdp.bodies).toStrictEqual([
       '{"user":{"key":"accountant"},"action":"create","resource":{"type":"account","attributes":{' +
-        '"id":2,"balance":9223372036854775807,"seal":"AQL/",' +
+        '"id":2,"balance":9223372036854775807,"limit":1200.5,"seal":"AQL/",' +
         '"openedAt":"1970-01-01T00:00:00.000Z","notes":null},"tenant":"default"},"context":{}}',
     ]);
     expect(account).toStrictEqual({ ...data, notes: null });
   });
 
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "refuses a Decimal that is %s, which has no JSON number, and sends nothing",
+    async (value) => {
+      const { account } = prisma.$forUser("accountant");
+      const data = { id: 2n, balance: 5n, limit: new Prisma.Decimal(value) };
+
+      await expect(account.create({ data })).rejects.toThrow(
+        new PermitError(
+          `The attribute "limit" is a Decimal with the value ${value}, which JSON has no number ` +
+            "for, so it can't be sent to Permit.",
+        ),
+      );
+      await expect(base.account.count()).resolves.toBe(1);
+      expect(pdp.bodies).toStrictEqual([]);
+    },
+  );
+
   it("sends the same exact numbers in checks, bulk checks and synced instances", async () => {
     const { client } = prisma.$permit;
-    const attributes = { balance: bigId, limits: { range: [1n, { max: bigId }] } };
+    const limit = new Prisma.Decimal("12345678901234567890.123456789");
+    const attributes = { balance: bigId, limit, limits: { range: [1n, { max: bigId, limit }] } };
     const sent =
-      '"attributes":{"balance":9007199254740993,' +
-      '"limits":{"range":[1,{"max":9007199254740993}]}}';
+      '"attributes":{"balance":9007199254740993,"limit":12345678901234567890.123456789,' +
+      '"limits":{"range":[1,{"max":9007199254740993,"limit":12345678901234567890.123456789}]}}';
     const user = { key: "accountant", attributes };
     await client.check(user, "read", { type: "account", attributes }, attributes);
     await client.filterObjects(user, "read", [{ type: "account", id: bigId }]);
