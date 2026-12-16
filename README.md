@@ -18,9 +18,10 @@ Install the package (alongside the prisma client package) from npm:
 npm install @permitio/permit-prisma @prisma/client
 ```
 
-It needs Node.js 22.13 or later and Prisma 6 or 7. The package is ESM; on those Node.js versions
-`require("@permitio/permit-prisma")` loads it too. To work on the extension itself, see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+It needs Node.js 22.13 or later, Prisma 6 or 7 and, in a TypeScript project, TypeScript 5.3 or
+later. npm installs version 3 of the Permit SDK, `permitio`, with it. The package is ESM; on those
+Node.js versions `require("@permitio/permit-prisma")` loads it too. To work on the extension
+itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Prerequisites
 
@@ -163,8 +164,25 @@ createPermitClientExtension({
   `const db = prisma.$forUser(u)` and query through it.
 - **A query with no user fails** with `PermitError` when `enableAutomaticChecks` is on, unless
   its model or operation is excluded. It used to run unchecked.
+- **`enableAutoSync` and `accessControlModel` are removed**, and so is the `AccessControlModel`
+  export. Replace `enableAutoSync` with `enableResourceSync` or `enableAttributeSync`, and delete
+  `accessControlModel`: a check sends the record's key and attributes whenever the query has them,
+  and `enableDataFiltering` needs no model setting. TypeScript reports the old options, but
+  JavaScript ignores them, so a leftover `enableAutoSync: true` syncs nothing.
+- **`enableDataFiltering` always filters `findMany`.** It did nothing unless `accessControlModel`
+  was ReBAC. It keeps only records the user has a permission on as resource instances: a user
+  whose role is in the tenant gets an empty list, so turn it off if your roles are all there.
+- **`filterQueryResults()` returns the records you pass it**, not `{ type, id, attributes }`
+  objects made from them.
 - **Resource sync checks before the write.** With `enableResourceSync` or `enableAttributeSync`,
   a `create`, `update` or `delete` is checked before it runs and not again after it.
+- **The extension uses `permitio` 3**, not 2. If your code also uses `permitio`, or the SDK client
+  that `prisma.$permit.client.getPermitInstance()` returns, follow the SDK's
+  [migration guide](https://github.com/permitio/permit-node/blob/main/MIGRATION.md).
+- **A bad token or URL fails at startup.** `createPermitClientExtension()` throws `TypeError` for a
+  `token` that is empty or contains whitespace, and for a `pdp` or `apiUrl` that is not an
+  `http://` or `https://` URL. 0.0.x accepted them.
+- **Prisma 6 or 7**, and TypeScript 5.3 or later if you use TypeScript.
 - **ESM only, Node.js 22.13 or later** (`engines`). `import` works as before. `require()` needs
   Node.js 22.13 or later, which loads ES modules with it; Node.js 20 reached end of life in
   April 2026.

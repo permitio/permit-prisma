@@ -153,33 +153,18 @@ describe(PermitClient, () => {
   });
 
   describe("filterObjects", () => {
-    it("sends one bulk check and keeps the allowed records", async () => {
+    it("sends one bulk check of the records' keys and keeps the allowed records", async () => {
       sdk.bulkCheck.mockResolvedValueOnce([true, false, true]);
-      const records = [1, 2, 3].map((id) => ({ type: "document", id, attributes: { id } }));
+      const records = [1, 2, 3].map((id) => ({ type: "document", id, title: `Title ${id}` }));
 
       await expect(client().filterObjects("u1", "read", records)).resolves.toStrictEqual([
         records[0],
         records[2],
       ]);
       expect(sdk.bulkCheck).toHaveBeenCalledExactlyOnceWith([
-        {
-          user: "u1",
-          action: "read",
-          resource: "document:1",
-          context: { resourceAttributes: { id: 1 } },
-        },
-        {
-          user: "u1",
-          action: "read",
-          resource: "document:2",
-          context: { resourceAttributes: { id: 2 } },
-        },
-        {
-          user: "u1",
-          action: "read",
-          resource: "document:3",
-          context: { resourceAttributes: { id: 3 } },
-        },
+        { user: "u1", action: "read", resource: "document:1" },
+        { user: "u1", action: "read", resource: "document:2" },
+        { user: "u1", action: "read", resource: "document:3" },
       ]);
     });
   });
