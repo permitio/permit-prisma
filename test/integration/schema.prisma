@@ -50,8 +50,12 @@ model Comment {
 }
 
 model Account {
-  id      BigInt @id
-  balance BigInt
+  id       BigInt    @id
+  balance  BigInt
+  rate     Float?
+  seal     Bytes?
+  openedAt DateTime?
+  notes    Json?
 }
 
 model Document {

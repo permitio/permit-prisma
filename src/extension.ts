@@ -55,10 +55,6 @@ function debug(config: PermitExtensionConfig, message: string): void {
   }
 }
 
-function describe(value: unknown): string {
-  return typeof value === "string" ? value : JSON.stringify(value);
-}
-
 function tenantOf(config: PermitExtensionConfig): string {
   return config.defaultTenant ?? "default";
 }
@@ -102,10 +98,6 @@ async function enforceOperation(
     ...createResourceObject(resourceType, operation, args),
     tenant: tenantOf(config),
   };
-  debug(
-    config,
-    `[Permit] Checking permission: ${describe(user)} -> ${action} -> ${describe(resource)}`,
-  );
   enforce(
     config,
     await permitClient.check(user, action, resource),

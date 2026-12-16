@@ -89,9 +89,9 @@ describe("data filtering against PostgreSQL", () => {
   });
 
   it("returns the allowed records of a model with a BigInt id", async () => {
-    const accounts = await prisma.$forUser("reader").account.findMany();
+    const accounts = await prisma.$forUser("reader").account.findMany({ select: { id: true } });
 
-    expect(accounts).toStrictEqual([{ id: bigId, balance: 5n }]);
+    expect(accounts).toStrictEqual([{ id: bigId }]);
   });
 
   it("returns the allowed records of a model with a UUID id", async () => {

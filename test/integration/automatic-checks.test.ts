@@ -2,7 +2,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import createPermitClientExtension, { PermitError } from "@permitio/permit-prisma";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { PrismaClient } from "#integration/generated/client.ts";
+import { Prisma, PrismaClient } from "#integration/generated/client.ts";
 import { startStubPdp } from "#integration/stub-pdp.ts";
 import type { Check, PermissionsByUser, StubPdp } from "#integration/stub-pdp.ts";
 
@@ -16,6 +16,8 @@ if (databaseUrl === undefined) {
   );
 }
 
+/** A number a double can't hold: it would round to ...992. */
+const bigId = 9_007_199_254_740_993n;
 const cardiologist = { key: "doctor", attributes: { department: "cardiology" } };
 const base = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
 let pdp: StubPdp;
@@ -37,11 +39,15 @@ const permissions: PermissionsByUser = {
 
 /**
  * Doctors work on the medical records of their own department, a reader has a role on comment 5,
- * an updater may update everything, and a member has a role in the tenant acme.
+ * an updater may update everything, a member has a role in the tenant acme, and an accountant may
+ * do everything with accounts.
  */
 function policy({ user, action, resource }: Check): boolean {
   if (user.key === "updater") {
     return action === "update";
+  }
+  if (resource.type === "account") {
+    return user.key === "accountant";
   }
   if (user.key === "member") {
     return resource.tenant === "acme";
@@ -62,6 +68,8 @@ describe("automatic checks against PostgreSQL", () => {
   });
 
   beforeEach(async () => {
+    await base.account.deleteMany();
+    await base.account.create({ data: { id: bigId, balance: 5n } });
     await base.medicalRecord.deleteMany();
     await base.medicalRecord.createMany({
       data: [
@@ -69,7 +77,7 @@ describe("automatic checks against PostgreSQL", () => {
         { id: 2, department: "oncology", content: "tumor" },
       ],
     });
-    pdp.checkBodies.length = 0;
+    pdp.bodies.length = 0;
     pdp.bulkRequests.length = 0;
   });
 
@@ -152,5 +160,76 @@ describe("automatic checks against PostgreSQL", () => {
     ]);
     await expect(other.medicalRecord.findMany()).rejects.toThrow(PermitError);
     await expect(prisma.$forUser("member").medicalRecord.findMany()).rejects.toThrow(PermitError);
+  });
+
+  it("checks a query by BigInt id, then runs it", async () => {
+    const { account } = prisma.$forUser("accountant");
+    const select = { id: true, balance: true };
+    const found = await account.findUnique({ where: { id: bigId }, select });
+    const filtered = await account.findMany({
+      where: { id: { in: [bigId] }, balance: { gte: 5n } },
+      select,
+    });
+
+    expect(found).toStrictEqual({ id: bigId, balance: 5n });
+    expect(filtered).toStrictEqual([found]);
+    expect(pdp.bodies).toStrictEqual([
+      '{"user":{"key":"accountant"},"action":"read","resource":{"type":"account",' +
+        '"key":"9007199254740993","attributes":{"id":9007199254740993},"tenant":"default"},' +
+        '"context":{}}',
+      '{"user":{"key":"accountant"},"action":"read","resource":{"type":"account",' +
+        '"tenant":"default"},"context":{}}',
+    ]);
+  });
+
+  it("does not run a query by BigInt id that the PDP denies", async () => {
+    const { account } = prisma.$forUser("reader");
+
+    await expect(account.findUnique({ where: { id: bigId } })).rejects.toThrow(PermitError);
+    await expect(account.delete({ where: { id: bigId } })).rejects.toThrow(PermitError);
+    await expect(base.account.count()).resolves.toBe(1);
+    expect(pdp.bodies).toHaveLength(2);
+  });
+
+  it("sends each value Prisma accepts as one the PDP can compare, and stores it", async () => {
+    const data = {
+      id: 2n,
+      balance: 9_223_372_036_854_775_807n,
+      rate: Number.POSITIVE_INFINITY,
+      seal: new Uint8Array([1, 2, 255]),
+      openedAt: new Date(0),
+      notes: Prisma.DbNull,
+    };
+    const account = await prisma.$forUser("accountant").account.create({ data });
+
+    expect(pdp.bodies).toStrictEqual([
+      '{"user":{"key":"accountant"},"action":"create","resource":{"type":"account","attributes":{' +
+        '"id":2,"balance":9223372036854775807,"seal":"AQL/",' +
+        '"openedAt":"1970-01-01T00:00:00.000Z","notes":null},"tenant":"default"},"context":{}}',
+    ]);
+    expect(account).toStrictEqual({ ...data, notes: null });
+  });
+
+  it("sends the same exact numbers in checks, bulk checks and synced instances", async () => {
+    const { client } = prisma.$permit;
+    const attributes = { balance: bigId, limits: { range: [1n, { max: bigId }] } };
+    const sent =
+      '"attributes":{"balance":9007199254740993,' +
+      '"limits":{"range":[1,{"max":9007199254740993}]}}';
+    const user = { key: "accountant", attributes };
+    await client.check(user, "read", { type: "account", attributes }, attributes);
+    await client.filterObjects(user, "read", [{ type: "account", id: bigId }]);
+    await client.syncResourceInstanceCreate("account", "1", "default", attributes);
+    await client.syncResourceInstanceUpdate("account", "1", attributes);
+
+    expect(pdp.bodies).toStrictEqual([
+      `{"user":{"key":"accountant",${sent}},"action":"read",` +
+        `"resource":{"type":"account",${sent},"tenant":"default"},` +
+        `"context":${sent.slice('"attributes":'.length)}}`,
+      `[{"user":{"key":"accountant",${sent}},"action":"read",` +
+        '"resource":{"type":"account","key":"9007199254740993","tenant":"default"},"context":{}}]',
+      `{"resource":"account","key":"1","tenant":"default",${sent}}`,
+      `{${sent}}`,
+    ]);
   });
 });

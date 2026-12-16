@@ -171,6 +171,25 @@ describe(createPermitClientExtension, () => {
       expect(sdk.getUserPermissions).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])(
+      "checks a query with BigInt values, then runs it as it was given (debug %s)",
+      async (debug) => {
+        vi.spyOn(logger, "info").mockReturnValue(logger);
+        const run = extension({}, debug).as({ key: "u1", attributes: { accountId: 8n } });
+        const args = { where: { id: 7n, limit: 9_007_199_254_740_993n }, data: { amount: 5n } };
+        const { query } = await run("Transfer", "update", args);
+
+        expect(JSON.stringify(sdk.check.mock.lastCall)).toBe(
+          '[{"key":"u1","attributes":{"accountId":8}},"update",{"type":"transfer","key":"7",' +
+            '"attributes":{"id":7,"limit":9007199254740993},"tenant":"default"},null]',
+        );
+        expect(query).toHaveBeenCalledExactlyOnceWith({
+          where: { id: 7n, limit: 9_007_199_254_740_993n },
+          data: { amount: 5n },
+        });
+      },
+    );
+
     it("checks each withUser callback's queries as its own user, concurrently", async () => {
       const { $permit, run } = extension();
       let release: (() => void) | undefined;
