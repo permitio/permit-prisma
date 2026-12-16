@@ -30,8 +30,11 @@ function extend(pdpUrl: string) {
   );
 }
 
-/** Doctors work on the medical records of their own department. */
+/** Doctors work on the medical records of their own department; a reader has a role on comment 5. */
 function policy({ user, resource }: Check): boolean {
+  if (resource.type === "comment") {
+    return user.key === "reader" && resource.key === "5";
+  }
   return (
     resource.type === "medical_record" &&
     resource.attributes?.["department"] === user.attributes?.["department"]
@@ -87,5 +90,23 @@ describe("automatic checks against PostgreSQL", () => {
     await expect(
       medicalRecord.updateMany({ where: { id: 2, department }, data }),
     ).resolves.toStrictEqual({ count: 0 });
+  });
+
+  it("does not take another value of where for the record's key", async () => {
+    await base.comment.deleteMany();
+    await base.comment.createMany({
+      data: [
+        { id: 5, postId: 1, text: "mine" },
+        { id: 6, postId: 5, text: "not mine" },
+      ],
+    });
+    const { comment } = prisma.$forUser("reader");
+
+    await expect(comment.findMany({ where: { postId: 5 } })).rejects.toThrow(PermitError);
+    await expect(comment.deleteMany({ where: { postId: 5 } })).rejects.toThrow(PermitError);
+    await expect(comment.findMany({ where: { id: 5 } })).resolves.toStrictEqual([
+      { id: 5, postId: 1, text: "mine" },
+    ]);
+    await expect(base.comment.count()).resolves.toBe(2);
   });
 });

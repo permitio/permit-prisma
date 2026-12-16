@@ -70,22 +70,17 @@ export function mapModelToResourceType(model: string, mapping?: Record<string, s
 }
 
 /**
- * Reads the key of the record a query targets from its `where` clause.
+ * Reads the key of the one record a query targets from its `where` clause.
  *
  * @param where - The query's `where` clause.
- * @returns `where.id`, else the first scalar value in `where`, else `undefined`.
+ * @returns `where.id` if it is a value, else `undefined`: no other field is the key that sync
+ * gives a resource instance, and a filter on `id` can match several records.
  */
 export function getResourceId(where: unknown): string | undefined {
-  if (!isRecord(where)) {
-    return undefined;
-  }
-  const values = where["id"] === undefined ? Object.values(where) : [where["id"]];
-  for (const value of values) {
-    if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") {
-      return String(value);
-    }
-  }
-  return undefined;
+  const id = isRecord(where) ? where["id"] : undefined;
+  return typeof id === "string" || typeof id === "number" || typeof id === "bigint"
+    ? String(id)
+    : undefined;
 }
 
 /** The operations that only add records, whose `data` is all there is to check. */

@@ -52,12 +52,19 @@ describe(getResourceId, () => {
     expect(getResourceId({ id: 7, name: "x" })).toBe("7");
   });
 
-  it("falls back to the first scalar value", () => {
-    expect(getResourceId({ owner: { id: 1 }, slug: "doc-1" })).toBe("doc-1");
+  it("reads a BigInt id", () => {
+    expect(getResourceId({ id: 9_007_199_254_740_993n })).toBe("9007199254740993");
   });
 
-  it("returns undefined for an id filter that is not a value", () => {
-    expect(getResourceId({ id: { in: ["1", "2"] } })).toBeUndefined();
+  it.each([
+    ["another field", { postId: 5 }],
+    ["an id that Prisma ignores", { id: undefined, postId: 5 }],
+    ["an id filter", { id: { in: ["1", "2"] }, postId: 5 }],
+    ["an id that the query excludes", { NOT: { id: 5 }, postId: 5 }],
+    ["one id of several", { OR: [{ id: 5 }, { id: 6 }] }],
+    ["a related record's id", { post: { id: 5 } }],
+  ])("returns undefined for %s", (_name, where) => {
+    expect(getResourceId(where)).toBeUndefined();
   });
 
   it.each([undefined, null, "id", []])("returns undefined for %j", (where) => {
