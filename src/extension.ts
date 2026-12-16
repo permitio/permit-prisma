@@ -155,7 +155,7 @@ async function checkAndRun(
 
   const action = mapOperationToAction(operation);
   const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
-  const resource = createResourceObject(resourceType, args);
+  const resource = createResourceObject(resourceType, operation, args);
   debug(
     config,
     `[Permit] Checking permission: ${describe(user)} -> ${action} -> ${describe(resource)}`,

@@ -66,27 +66,35 @@ describe(getResourceId, () => {
 });
 
 describe(extractAttributes, () => {
-  it("copies data on writes", () => {
+  it.each(["create", "createMany", "createManyAndReturn"])("copies the data of a %s", (create) => {
     const data = { title: "Doc", confidential: true };
-    const attributes = extractAttributes({ data, where: { id: "1" } });
+    const attributes = extractAttributes(create, { data });
 
     expect(attributes).toStrictEqual(data);
     expect(attributes).not.toBe(data);
   });
 
-  it("copies where when there is no data", () => {
-    expect(extractAttributes({ where: { status: "active" } })).toStrictEqual({ status: "active" });
-  });
+  it.each(["update", "updateMany", "updateManyAndReturn", "delete", "findMany", "someday"])(
+    "copies the where of a %s, and no value of its data",
+    (operation) => {
+      const args = { where: { status: "active" }, data: { status: "closed", title: "Doc" } };
+
+      expect(extractAttributes(operation, args)).toStrictEqual({ status: "active" });
+    },
+  );
 
   it("returns an empty object without data or where", () => {
-    expect(extractAttributes()).toStrictEqual({});
-    expect(extractAttributes({ data: [{ title: "a" }] })).toStrictEqual({});
+    expect(extractAttributes("findMany")).toStrictEqual({});
+    expect(extractAttributes("update", { data: { title: "a" } })).toStrictEqual({});
+    expect(extractAttributes("createMany", { data: [{ title: "a" }] })).toStrictEqual({});
   });
 });
 
 describe(createResourceObject, () => {
   it("carries the key and the attributes", () => {
-    expect(createResourceObject("document", { where: { id: "1", owner: "u1" } })).toStrictEqual({
+    expect(
+      createResourceObject("document", "findFirst", { where: { id: "1", owner: "u1" } }),
+    ).toStrictEqual({
       type: "document",
       key: "1",
       attributes: { id: "1", owner: "u1" },
@@ -94,7 +102,7 @@ describe(createResourceObject, () => {
   });
 
   it("is the type alone when the arguments give nothing", () => {
-    expect(createResourceObject("document", {})).toStrictEqual({ type: "document" });
+    expect(createResourceObject("document", "findFirst", {})).toStrictEqual({ type: "document" });
   });
 });
 

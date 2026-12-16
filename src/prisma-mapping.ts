@@ -88,35 +88,38 @@ export function getResourceId(where: unknown): string | undefined {
   return undefined;
 }
 
+/** The operations that only add records, whose `data` is all there is to check. */
+const CREATE_OPERATIONS = new Set(["create", "createMany", "createManyAndReturn"]);
+
 /**
- * Reads the attributes a check sends with the resource.
+ * Reads the attributes a check sends with the resource: those of the records the query touches.
+ * An update's `data` is not one of them. It says what the caller wants to write, so a check
+ * with it would pass on records the policy keeps from the user.
  *
+ * @param operation - The Prisma operation, such as `findMany` or `create`.
  * @param args - The query's arguments.
- * @returns A copy of `data` for writes, else of `where`, else an empty object.
+ * @returns A copy of `data` for a create, else of `where`; empty if that is missing or a list.
  */
-export function extractAttributes(args?: QueryArgs): Attributes {
-  if (isRecord(args?.data)) {
-    return { ...args.data };
-  }
-  if (isRecord(args?.where)) {
-    return { ...args.where };
-  }
-  return {};
+export function extractAttributes(operation: string, args?: QueryArgs): Attributes {
+  const source = CREATE_OPERATIONS.has(operation) ? args?.data : args?.where;
+  return isRecord(source) ? { ...source } : {};
 }
 
 /**
  * Builds the resource a query is checked against.
  *
  * @param resourceType - The Permit resource type.
+ * @param operation - The Prisma operation, such as `findMany` or `create`.
  * @param args - The query's arguments, which give the key and the attributes.
  * @returns The resource, with a key and attributes when the arguments have them.
  */
 export function createResourceObject(
   resourceType: string,
+  operation: string,
   args: QueryArgs | undefined,
 ): ResourceObject {
   const key = getResourceId(args?.where);
-  const attributes = extractAttributes(args);
+  const attributes = extractAttributes(operation, args);
   const resource: ResourceObject = { type: resourceType };
   if (key !== undefined) {
     resource.key = key;
