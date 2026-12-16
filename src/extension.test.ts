@@ -506,6 +506,20 @@ describe(createPermitClientExtension, () => {
       });
     });
 
+    it.each([
+      ["bytes", new Uint8Array([1, 2])],
+      ["a Decimal", { [Symbol.toStringTag]: "Decimal", digits: [5] }],
+      ["a date", new Date(0)],
+      ["a list", [1]],
+      ["a string", "level 2"],
+      ["null", null],
+    ])("syncs no attributes from a field that holds %s", async (_name, attributes) => {
+      const run = extension({ enableResourceSync: true }).as("u1");
+      await run("Document", "update", { where: { id: "d1" } }, { id: "d1", attributes });
+
+      expect(sdk.update).toHaveBeenCalledExactlyOnceWith("document:d1", { attributes: {} });
+    });
+
     it("updates the instance after an update", async () => {
       const { as } = extension({ enableResourceSync: true });
       const run = as("u1");

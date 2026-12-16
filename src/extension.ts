@@ -112,10 +112,11 @@ function recordAttributes(result: unknown): Attributes {
     return {};
   }
   const { attributes } = result;
-  if (typeof attributes !== "object" || attributes === null || Array.isArray(attributes)) {
+  // Only a JSON object holds attributes: spreading a Decimal or Bytes would sync its internals.
+  if (Object.prototype.toString.call(attributes) !== "[object Object]") {
     return {};
   }
-  return { ...attributes };
+  return { ...(attributes as Attributes) };
 }
 
 /** Syncs the instance a create, update or delete wrote to Permit, once the write has run. */
