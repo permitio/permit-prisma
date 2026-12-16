@@ -203,10 +203,14 @@ describe(createPermitClientExtension, () => {
         const args = { where: { id: 7n, limit: 9_007_199_254_740_993n }, data: { amount: 5n } };
         const { query } = await run("Transfer", "update", args);
 
-        expect(JSON.stringify(sdk.check.mock.lastCall)).toBe(
+        const check =
           '[{"key":"u1","attributes":{"accountId":8}},"update",{"type":"transfer","key":"7",' +
-            '"attributes":{"id":7,"limit":9007199254740993},"tenant":"default"},null]',
-        );
+          '"attributes":{"id":7,"limit":9007199254740993';
+
+        expect(sdk.check.mock.calls.map((call) => JSON.stringify(call))).toStrictEqual([
+          `${check}},"tenant":"default"},null]`,
+          `${check},"amount":5},"tenant":"default"},null]`,
+        ]);
         expect(query).toHaveBeenCalledExactlyOnceWith({
           where: { id: 7n, limit: 9_007_199_254_740_993n },
           data: { amount: 5n },
@@ -253,7 +257,7 @@ describe(createPermitClientExtension, () => {
       expect(result).toStrictEqual({ id: "p1" });
     });
 
-    it("checks an upsert as an update of the record and a create of the new one", async () => {
+    it("checks an upsert as an update before and after the write, and as a create", async () => {
       const run = extension().as("u1");
       const args = {
         where: { id: "p1", status: "open" },
@@ -271,6 +275,17 @@ describe(createPermitClientExtension, () => {
             tenant: "default",
             key: "p1",
             attributes: { id: "p1", status: "open" },
+          },
+          undefined,
+        ],
+        [
+          "u1",
+          "update",
+          {
+            type: "blog_post",
+            tenant: "default",
+            key: "p1",
+            attributes: { id: "p1", title: "New", status: "open" },
           },
           undefined,
         ],
@@ -320,6 +335,21 @@ describe(createPermitClientExtension, () => {
             "document:d1 resource",
         ),
       );
+    });
+
+    it("names the values that an update writes when they are what is denied", async () => {
+      sdk.check.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const query = vi.fn<(args: QueryArgs) => Promise<unknown>>();
+      const args = { where: { id: "p1" }, data: { status: "published" } };
+      const denied = extension().as("u1")("BlogPost", "update", args, undefined, query);
+
+      await expect(denied).rejects.toThrow(
+        new PermitError(
+          "Permission denied: User u1 is not allowed to perform update operation on " +
+            "blog_post:p1 resource with the values it writes",
+        ),
+      );
+      expect(query).not.toHaveBeenCalled();
     });
 
     it("checks a nested withUser's queries as the inner user", async () => {
@@ -555,10 +585,10 @@ describe(createPermitClientExtension, () => {
     });
 
     it.each([
-      ["create", { data: { title: "T" } }],
-      ["update", { where: { id: "d1" }, data: { title: "T" } }],
-      ["delete", { where: { id: "d1" } }],
-    ])("checks a %s before the write, and never after it", async (operation, args) => {
+      ["create", { data: { title: "T" } }, ["check", "write"]],
+      ["update", { where: { id: "d1" }, data: { title: "T" } }, ["check", "check", "write"]],
+      ["delete", { where: { id: "d1" } }, ["check", "write"]],
+    ])("makes the checks of a %s before the write", async (operation, args, order) => {
       const events: string[] = [];
       sdk.check.mockImplementation(() => {
         events.push("check");
@@ -571,7 +601,7 @@ describe(createPermitClientExtension, () => {
       const { as } = extension({ enableResourceSync: true });
       await as("u1")("Document", operation, args, undefined, write);
 
-      expect(events).toStrictEqual(["check", "write"]);
+      expect(events).toStrictEqual(order);
     });
 
     it("neither writes nor syncs when the check denies", async () => {

@@ -39,15 +39,19 @@ const permissions: PermissionsByUser = {
 
 /**
  * Doctors work on the medical records of their own department, a reader has a role on comment 5,
- * an updater may update everything, a member has a role in the tenant acme, and an accountant may
- * do everything with accounts.
+ * an updater may update everything, a member has a role in the tenant acme, an accountant may do
+ * everything with accounts, and a clerk with accounts whose balance is at most 100.
  */
 function policy({ user, action, resource }: Check): boolean {
   if (user.key === "updater") {
     return action === "update";
   }
   if (resource.type === "account") {
-    return user.key === "accountant";
+    const balance = resource.attributes?.["balance"];
+    return (
+      user.key === "accountant" ||
+      (user.key === "clerk" && typeof balance === "number" && balance <= 100)
+    );
   }
   if (user.key === "member") {
     return resource.tenant === "acme";
@@ -113,6 +117,57 @@ describe("automatic checks against PostgreSQL", () => {
     await expect(
       medicalRecord.updateMany({ where: { id: 2, department }, data }),
     ).resolves.toStrictEqual({ count: 0 });
+  });
+
+  it("refuses an update that takes a record out of what the user may update", async () => {
+    const { medicalRecord } = prisma.$forUser(cardiologist);
+    const department = "cardiology";
+    const data = { department: "oncology" };
+    const create = { id: 3, department, content: "new" };
+
+    await expect(medicalRecord.update({ where: { id: 1, department }, data })).rejects.toThrow(
+      new PermitError(
+        "Permission denied: User doctor is not allowed to perform update operation on " +
+          "medical_record:1 resource with the values it writes",
+      ),
+    );
+    await expect(medicalRecord.updateMany({ where: { department }, data })).rejects.toThrow(
+      PermitError,
+    );
+    await expect(
+      medicalRecord.upsert({ where: { id: 1, department }, update: data, create }),
+    ).rejects.toThrow(PermitError);
+    await expect(base.medicalRecord.count({ where: { department } })).resolves.toBe(1);
+  });
+
+  it("runs an upsert whose values before and after the write are all allowed", async () => {
+    const { medicalRecord } = prisma.$forUser(cardiologist);
+    const department = "cardiology";
+    const create = { id: 3, department, content: "new" };
+    const update = { content: "changed" };
+
+    for (const content of ["new", "changed"]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- the second upsert updates the record
+      const record = await medicalRecord.upsert({ where: { id: 3, department }, update, create });
+
+      expect(record).toStrictEqual({ id: 3, department, content });
+    }
+  });
+
+  it("checks the balance that an update writes", async () => {
+    const { account } = prisma.$forUser("clerk");
+    const where = { id: bigId, balance: 5n };
+
+    await expect(account.update({ where, data: { balance: 200n } })).rejects.toThrow(PermitError);
+    await expect(account.update({ where, data: { balance: { increment: 1n } } })).rejects.toThrow(
+      PermitError,
+    );
+    await expect(account.update({ where, data: { balance: 6n } })).resolves.toMatchObject({
+      balance: 6n,
+    });
+    expect(pdp.bodies.map((body) => (JSON.parse(body) as Check).resource.attributes)).toMatchObject(
+      [{ balance: 5 }, { balance: 200 }, { balance: 5 }, {}, { balance: 5 }, { balance: 6 }],
+    );
   });
 
   it("reads the value of an equals filter, and no value from any other filter", async () => {

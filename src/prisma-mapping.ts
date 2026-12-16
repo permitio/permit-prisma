@@ -1,5 +1,5 @@
 import type { DataModelField } from "#src/field-masking.js";
-import { readNumbers } from "#src/pdp-values.js";
+import { readNumbers, toPdpAttributes } from "#src/pdp-values.js";
 import type { Attributes } from "#src/permission-models.js";
 
 /** The parts of a Prisma operation's arguments the extension reads. */
@@ -69,10 +69,15 @@ export interface OperationCheck {
   action: string;
   key?: string;
   attributes?: Attributes;
+  /** Set for the check with the values that an update leaves the record with. */
+  afterWrite?: true;
 }
 
 /** The operations that only add records, whose `data` is all there is to check. */
 const CREATE_OPERATIONS = new Set(["create", "createMany", "createManyAndReturn"]);
+
+/** The operations that write values to records that exist. */
+const UPDATE_OPERATIONS = new Set(["update", "updateMany", "updateManyAndReturn", "upsert"]);
 
 /** Whether Prisma reads the value as absent: `undefined` or `Prisma.skip`. */
 function isAbsent(value: unknown): boolean {
@@ -139,6 +144,41 @@ function valuesOf(
   return values;
 }
 
+/**
+ * Reads the values that an update leaves its records with: those in `data`, and those in `where`
+ * that `data` doesn't write. A field whose new value isn't in the query, as with
+ * `{ increment: 5 }`, is left out. Writing a relation writes its foreign key, which Prisma's data
+ * model doesn't name, so then only `id` is taken from `where`.
+ */
+function valuesAfter(
+  fields: readonly DataModelField[],
+  where: Attributes,
+  data: unknown,
+): Attributes {
+  if (!isWrapper(data)) {
+    return where;
+  }
+  const written = valuesOf(fields, "data", data);
+  const writesRelation = fields.some(
+    ({ name, kind }) => kind === "object" && !isAbsent(data[name]),
+  );
+  const values: Attributes = {};
+  for (const { name } of fields) {
+    const isWritten = !isAbsent(data[name]);
+    const source = isWritten ? written : where;
+    const isKnown = isWritten || name === "id" || !writesRelation;
+    if (isKnown && Object.hasOwn(source, name)) {
+      values[name] = source[name];
+    }
+  }
+  return values;
+}
+
+/** Whether the PDP gets the same values for both. */
+function isSame(some: Attributes, other: Attributes): boolean {
+  return JSON.stringify(toPdpAttributes(some)) === JSON.stringify(toPdpAttributes(other));
+}
+
 /** The check of an action on the record, or the records, with these values. */
 function checkOf(action: string, attributes: Attributes, hasKey: boolean): OperationCheck {
   const check: OperationCheck = { action };
@@ -157,7 +197,8 @@ function checkOf(action: string, attributes: Attributes, hasKey: boolean): Opera
  *
  * A create is checked with the values it writes. Any other operation is checked with the values
  * that `where` gives the records it touches, and `id` is the key: it is the one field that
- * resource sync names an instance by. An `upsert` can create the record, so it is checked as both.
+ * resource sync names an instance by. An update that changes these values is checked with the new
+ * ones too. An `upsert` is checked as an update and as a create.
  *
  * @param operation - The Prisma operation, such as `findMany` or `create`.
  * @param args - The query's arguments.
@@ -172,8 +213,16 @@ export function checksOf(
   if (CREATE_OPERATIONS.has(operation)) {
     return [checkOf(action, valuesOf(fields, "data", args.data), false)];
   }
-  const checks = [checkOf(action, valuesOf(fields, "where", args.where), true)];
-  if (operation === "upsert") {
+  const isUpsert = operation === "upsert";
+  const where = valuesOf(fields, "where", args.where);
+  const checks = [checkOf(action, where, true)];
+  if (UPDATE_OPERATIONS.has(operation)) {
+    const after = valuesAfter(fields, where, isUpsert ? args["update"] : args.data);
+    if (!isSame(where, after)) {
+      checks.push({ ...checkOf(action, after, true), afterWrite: true });
+    }
+  }
+  if (isUpsert) {
     checks.push(...checksOf("create", { data: args["create"] }, fields));
   }
   return checks;

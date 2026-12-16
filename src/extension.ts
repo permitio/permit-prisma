@@ -93,14 +93,15 @@ async function enforceOperation(
 ): Promise<void> {
   const type = mapModelToResourceType(model, config.resourceTypeMapping);
   const fields = dataModel?.models[model]?.fields ?? [];
-  for (const { action, ...described } of checksOf(operation, args, fields)) {
+  for (const { action, afterWrite, ...described } of checksOf(operation, args, fields)) {
     const resource = { type, ...described, tenant: tenantOf(config) };
+    const values = afterWrite === true ? " with the values it writes" : "";
     enforce(
       config,
       // oxlint-disable-next-line eslint/no-await-in-loop -- a denial makes the next check needless
       await permitClient.check(user, action, resource),
       `Permission denied: User ${userKey(user)} is not allowed to perform ${action} operation ` +
-        `on ${resourceLabel(resource)} resource`,
+        `on ${resourceLabel(resource)} resource${values}`,
     );
   }
 }

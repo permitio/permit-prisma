@@ -102,17 +102,86 @@ describe(checksOf, () => {
     },
   );
 
-  it("checks an upsert as an update of the record and a create of the new one", () => {
+  it.each([
+    ["update", "update"],
+    ["updateMany", "update"],
+    ["updateManyAndReturn", "updateManyAndReturn"],
+  ])("checks an %s as %s of the record before and after the write", (operation, action) => {
+    const where = { id: 1, department: "cardiology", status: "draft" };
+    const data = { status: "published", price: 5 };
+
+    expect(checksOf(operation, { where, data }, fields)).toStrictEqual([
+      { action, key: "1", attributes: where },
+      {
+        action,
+        key: "1",
+        attributes: { id: 1, department: "cardiology", status: "published", price: 5 },
+        afterWrite: true,
+      },
+    ]);
+  });
+
+  it("checks an upsert as an update before and after the write, and as a create", () => {
     const args = {
       where: { id: 1 },
-      update: {},
+      update: { status: { set: "published" } },
       create: { id: 1, department: "cardiology" },
     };
 
     expect(checksOf("upsert", args, fields)).toStrictEqual([
       { action: "update", key: "1", attributes: { id: 1 } },
+      { action: "update", key: "1", attributes: { id: 1, status: "published" }, afterWrite: true },
       { action: "create", attributes: { id: 1, department: "cardiology" } },
     ]);
+  });
+
+  it.each([
+    ["no data", undefined],
+    ["empty data", {}],
+    ["undefined, which Prisma ignores", { department: undefined }],
+    ["the values in where", { department: "cardiology", price: { set: 5 } }],
+    ["an unknown value of a field that where doesn't name", { views: { increment: 1 } }],
+  ])("checks an update once if it writes %s", (_name, data) => {
+    const where = { id: 1, department: "cardiology", price: "5" };
+
+    expect(checksOf("update", { where, data }, fields)).toHaveLength(1);
+    expect(checksOf("upsert", { where, update: data }, fields)).toHaveLength(2);
+  });
+
+  it.each([
+    ["a number it computes", { price: { multiply: 2 } }, { id: 1, department: "cardiology" }],
+    ["null", { price: null }, { id: 1, department: "cardiology", price: null }],
+    ["a related record", { owner: { connect: { id: 2 } } }, { id: 1 }],
+    ["a list of related records", { owner: { set: [{ id: 2 }] } }, { id: 1 }],
+    [
+      "a related record and a value",
+      { owner: { connect: { id: 2 } }, department: "oncology" },
+      { id: 1, department: "oncology" },
+    ],
+  ])("checks the values that are known after an update writes %s", (_name, data, after) => {
+    const where = { id: 1, department: "cardiology", price: 5 };
+
+    expect(checksOf("update", { where, data }, fields)[1]).toStrictEqual({
+      action: "update",
+      key: "1",
+      attributes: after,
+      afterWrite: true,
+    });
+  });
+
+  it("checks an update of the id with the new id as the key, if it is known", () => {
+    const where = { id: 1, department: "cardiology" };
+    const after = { action: "update", afterWrite: true };
+
+    expect(checksOf("update", { where, data: { id: { set: 2 } } }, fields)[1]).toStrictEqual({
+      ...after,
+      key: "2",
+      attributes: { id: 2, department: "cardiology" },
+    });
+    expect(checksOf("update", { where, data: { id: { increment: 1 } } }, fields)[1]).toStrictEqual({
+      ...after,
+      attributes: { department: "cardiology" },
+    });
   });
 
   it.each([
@@ -182,6 +251,7 @@ describe(checksOf, () => {
     ["a JSON value equal to another field", { notes: { equals: new FieldReference() } }],
     ["a path in a JSON value", { notes: { path: ["level"], equals: 1 } }],
     ["a related record", { owner: { id: 1 } }],
+    ["no related record", { owner: null }],
     ["OR", { OR: [{ department: "cardiology" }] }],
     ["AND", { AND: { department: "cardiology" } }],
     ["NOT", { NOT: { department: "cardiology" } }],
