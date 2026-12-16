@@ -87,17 +87,29 @@ export function getResourceId(where: unknown): string | undefined {
 const CREATE_OPERATIONS = new Set(["create", "createMany", "createManyAndReturn"]);
 
 /**
+ * Whether an entry of `where` is a value its records have, such as a string or a Date. A filter
+ * (`{ lt: 5 }`, `OR`, a relation) is an object or a list, which the PDP orders above every number,
+ * so `amount >= 1000` would hold for `{ amount: { lt: 5 } }`.
+ */
+function isValue(value: unknown): boolean {
+  return !["[object Object]", "[object Array]"].includes(Object.prototype.toString.call(value));
+}
+
+/**
  * Reads the attributes a check sends with the resource: those of the records the query touches.
  * An update's `data` is not one of them. It says what the caller wants to write, so a check
  * with it would pass on records the policy keeps from the user.
  *
  * @param operation - The Prisma operation, such as `findMany` or `create`.
  * @param args - The query's arguments.
- * @returns A copy of `data` for a create, else of `where`; empty if that is missing or a list.
+ * @returns A copy of `data` for a create, else the values in `where`; empty if there are none.
  */
 export function extractAttributes(operation: string, args?: QueryArgs): Attributes {
-  const source = CREATE_OPERATIONS.has(operation) ? args?.data : args?.where;
-  return isRecord(source) ? { ...source } : {};
+  if (CREATE_OPERATIONS.has(operation)) {
+    return isRecord(args?.data) ? { ...args.data } : {};
+  }
+  const where = isRecord(args?.where) ? args.where : {};
+  return Object.fromEntries(Object.entries(where).filter(([, value]) => isValue(value)));
 }
 
 /**

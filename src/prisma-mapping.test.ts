@@ -90,6 +90,35 @@ describe(extractAttributes, () => {
     },
   );
 
+  it("leaves out the filters of where, which are no values of its records", () => {
+    const openedAt = new Date(0);
+    const seal = new Uint8Array([1]);
+    const where = {
+      status: "active",
+      ownerId: null,
+      openedAt,
+      seal,
+      amount: { lt: 5 },
+      department: { not: "oncology" },
+      owner: { id: 1 },
+      OR: [{ status: "closed" }],
+      NOT: { status: "closed" },
+    };
+
+    expect(extractAttributes("findMany", { where })).toStrictEqual({
+      status: "active",
+      ownerId: null,
+      openedAt,
+      seal,
+    });
+  });
+
+  it("keeps the objects and lists of a create", () => {
+    const data = { tags: ["a"], address: { zip: "1" } };
+
+    expect(extractAttributes("create", { data })).toStrictEqual(data);
+  });
+
   it("returns an empty object without data or where", () => {
     expect(extractAttributes("findMany")).toStrictEqual({});
     expect(extractAttributes("update", { data: { title: "a" } })).toStrictEqual({});
