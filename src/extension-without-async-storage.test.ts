@@ -43,8 +43,8 @@ function definition(): Definition {
   const factory = createPermitClientExtension({
     permitConfig: { token: "test-token", pdp: "http://localhost:7766" },
     enableAutomaticChecks: true,
-  }) as unknown as (client: { $extends(value: unknown): unknown }) => Definition;
-  return factory({ $extends: (value) => value });
+  }) as unknown as (client: object) => Definition;
+  return factory({ $extends: (value: unknown) => value, _runtimeDataModel: { models: {} } });
 }
 
 describe("without AsyncLocalStorage", () => {

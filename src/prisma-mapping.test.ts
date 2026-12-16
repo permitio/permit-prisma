@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import type { DataModelField } from "#src/field-masking.js";
 import {
-  createResourceObject,
-  extractAttributes,
-  getResourceId,
+  checksOf,
   getResourceIdForSync,
   mapModelToResourceType,
   mapOperationToAction,
 } from "#src/prisma-mapping.js";
+import type { QueryArgs } from "#src/prisma-mapping.js";
 
 describe(mapOperationToAction, () => {
   it.each([
@@ -47,50 +47,105 @@ describe(mapModelToResourceType, () => {
   });
 });
 
-describe(getResourceId, () => {
-  it("reads where.id", () => {
-    expect(getResourceId({ id: 7, name: "x" })).toBe("7");
-  });
+const fields: DataModelField[] = [
+  { name: "id", kind: "scalar", type: "Int" },
+  { name: "department", kind: "scalar", type: "String" },
+  { name: "status", kind: "enum", type: "Status" },
+  { name: "price", kind: "scalar", type: "Decimal" },
+  { name: "views", kind: "scalar", type: "BigInt" },
+  { name: "tags", kind: "scalar", type: "String" },
+  { name: "openedAt", kind: "scalar", type: "DateTime" },
+  { name: "seal", kind: "scalar", type: "Bytes" },
+  { name: "notes", kind: "scalar", type: "Json" },
+  { name: "ownerId", kind: "scalar", type: "Int" },
+  { name: "owner", kind: "object", type: "User" },
+];
 
-  it("reads a BigInt id", () => {
-    expect(getResourceId({ id: 9_007_199_254_740_993n })).toBe("9007199254740993");
-  });
+/** A reference to another field, which Prisma accepts in a filter. */
+class FieldReference {
+  readonly modelName = "Document";
+  readonly name = "department";
+}
 
+const prismaNull = { _getNamespace: () => "NullTypes" };
+
+function attributes(operation: string, args: QueryArgs) {
+  return checksOf(operation, args, fields)[0]?.attributes;
+}
+
+describe(checksOf, () => {
   it.each([
-    ["another field", { postId: 5 }],
-    ["an id that Prisma ignores", { id: undefined, postId: 5 }],
-    ["an id filter", { id: { in: ["1", "2"] }, postId: 5 }],
-    ["an id that the query excludes", { NOT: { id: 5 }, postId: 5 }],
-    ["one id of several", { OR: [{ id: 5 }, { id: 6 }] }],
-    ["a related record's id", { post: { id: 5 } }],
-  ])("returns undefined for %s", (_name, where) => {
-    expect(getResourceId(where)).toBeUndefined();
+    ["findUnique", "read"],
+    ["findMany", "read"],
+    ["update", "update"],
+    ["deleteMany", "delete"],
+    ["count", "count"],
+  ])("checks a %s as %s of the record in where", (operation, action) => {
+    const where = { id: 1, department: "cardiology" };
+
+    expect(checksOf(operation, { where }, fields)).toStrictEqual([
+      { action, key: "1", attributes: where },
+    ]);
   });
 
-  it.each([undefined, null, "id", []])("returns undefined for %j", (where) => {
-    expect(getResourceId(where)).toBeUndefined();
-  });
-});
-
-describe(extractAttributes, () => {
-  it.each(["create", "createMany", "createManyAndReturn"])("copies the data of a %s", (create) => {
-    const data = { title: "Doc", confidential: true };
-    const attributes = extractAttributes(create, { data });
-
-    expect(attributes).toStrictEqual(data);
-    expect(attributes).not.toBe(data);
-  });
-
-  it.each(["update", "updateMany", "updateManyAndReturn", "delete", "findMany", "someday"])(
-    "copies the where of a %s, and no value of its data",
+  it.each(["create", "createMany", "createManyAndReturn"])(
+    "checks a %s with its data, and no key",
     (operation) => {
-      const args = { where: { status: "active" }, data: { status: "closed", title: "Doc" } };
+      const data = { id: 1, department: "cardiology" };
+      const [check, ...rest] = checksOf(operation, { data }, fields);
 
-      expect(extractAttributes(operation, args)).toStrictEqual({ status: "active" });
+      expect(check).toMatchObject({ attributes: data });
+      expect(check).not.toHaveProperty("key");
+      expect(rest).toStrictEqual([]);
     },
   );
 
-  it("leaves out the filters of where, which are no values of its records", () => {
+  it("checks an upsert as an update of the record and a create of the new one", () => {
+    const args = {
+      where: { id: 1 },
+      update: {},
+      create: { id: 1, department: "cardiology" },
+    };
+
+    expect(checksOf("upsert", args, fields)).toStrictEqual([
+      { action: "update", key: "1", attributes: { id: 1 } },
+      { action: "create", attributes: { id: 1, department: "cardiology" } },
+    ]);
+  });
+
+  it.each([
+    ["no arguments", "findMany", {}],
+    ["no data", "create", {}],
+    ["a list of records", "createMany", { data: [{ department: "cardiology" }] }],
+    ["an empty where", "deleteMany", { where: {} }],
+    ["undefined, which Prisma ignores", "findMany", { where: { department: undefined } }],
+  ])("sends no attributes for %s", (_name, operation, args) => {
+    expect(checksOf(operation, args, fields)).toStrictEqual([
+      { action: expect.any(String) as string },
+    ]);
+  });
+
+  it.each([
+    ["a number", 7, "7"],
+    ["a string", "a", "a"],
+    ["a BigInt", 9_007_199_254_740_993n, "9007199254740993"],
+    ["an equals filter", { equals: 7 }, "7"],
+  ])("takes the key from where.id when it is %s", (_name, id, key) => {
+    expect(checksOf("findFirst", { where: { id } }, fields)[0]?.key).toBe(key);
+  });
+
+  it.each([
+    ["another field", { ownerId: 5 }],
+    ["an id that Prisma ignores", { id: undefined, ownerId: 5 }],
+    ["an id filter", { id: { in: [1, 2] }, ownerId: 5 }],
+    ["an id that the query excludes", { NOT: { id: 5 } }],
+    ["one id of several", { OR: [{ id: 5 }, { id: 6 }] }],
+    ["a related record's id", { owner: { id: 5 } }],
+  ])("gives no key for %s", (_name, where) => {
+    expect(checksOf("findFirst", { where }, fields)[0]).not.toHaveProperty("key");
+  });
+
+  it("sends the values that where gives its records", () => {
     const openedAt = new Date(0);
     const seal = new Uint8Array([1]);
     const where = {
@@ -98,47 +153,63 @@ describe(extractAttributes, () => {
       ownerId: null,
       openedAt,
       seal,
-      amount: { lt: 5 },
-      department: { not: "oncology" },
-      owner: { id: 1 },
-      OR: [{ status: "closed" }],
-      NOT: { status: "closed" },
+      department: { equals: "cardiology" },
+      tags: { equals: ["a"] },
+      notes: { equals: { level: 1 } },
     };
 
-    expect(extractAttributes("findMany", { where })).toStrictEqual({
+    expect(attributes("findMany", { where })).toStrictEqual({
       status: "active",
       ownerId: null,
       openedAt,
       seal,
+      department: "cardiology",
+      tags: ["a"],
+      notes: { level: 1 },
     });
   });
 
-  it("keeps the objects and lists of a create", () => {
-    const data = { tags: ["a"], address: { zip: "1" } };
-
-    expect(extractAttributes("create", { data })).toStrictEqual(data);
+  it.each([
+    ["a comparison", { price: { gte: 0 } }],
+    ["not", { department: { not: "oncology" } }],
+    ["in", { department: { in: ["cardiology"] } }],
+    ["a list filter", { tags: { has: "a" } }],
+    ["equals without case", { department: { equals: "cardiology", mode: "insensitive" } }],
+    ["equals nothing", { department: { equals: undefined } }],
+    ["equals another field", { department: { equals: new FieldReference() } }],
+    ["a JSON value equal to another field", { notes: { equals: new FieldReference() } }],
+    ["a path in a JSON value", { notes: { path: ["level"], equals: 1 } }],
+    ["a related record", { owner: { id: 1 } }],
+    ["OR", { OR: [{ department: "cardiology" }] }],
+    ["AND", { AND: { department: "cardiology" } }],
+    ["NOT", { NOT: { department: "cardiology" } }],
+    ["a compound key", { department_status: { department: "cardiology", status: "active" } }],
+  ])("sends no attribute for %s in where", (_name, where) => {
+    expect(attributes("findMany", { where })).toBeUndefined();
   });
 
-  it("returns an empty object without data or where", () => {
-    expect(extractAttributes("findMany")).toStrictEqual({});
-    expect(extractAttributes("update", { data: { title: "a" } })).toStrictEqual({});
-    expect(extractAttributes("createMany", { data: [{ title: "a" }] })).toStrictEqual({});
-  });
-});
+  it("sends the values that a create writes", () => {
+    const data = {
+      department: "cardiology",
+      tags: { set: ["a"] },
+      notes: { set: 1 },
+      owner: { connect: { id: 1 } },
+    };
 
-describe(createResourceObject, () => {
-  it("carries the key and the attributes", () => {
-    expect(
-      createResourceObject("document", "findFirst", { where: { id: "1", owner: "u1" } }),
-    ).toStrictEqual({
-      type: "document",
-      key: "1",
-      attributes: { id: "1", owner: "u1" },
+    expect(attributes("create", { data })).toStrictEqual({
+      department: "cardiology",
+      tags: ["a"],
+      notes: { set: 1 },
     });
   });
 
-  it("is the type alone when the arguments give nothing", () => {
-    expect(createResourceObject("document", "findFirst", {})).toStrictEqual({ type: "document" });
+  it("sends Prisma's null values", () => {
+    expect(attributes("create", { data: { notes: prismaNull } })).toStrictEqual({
+      notes: prismaNull,
+    });
+    expect(attributes("findMany", { where: { notes: { equals: prismaNull } } })).toStrictEqual({
+      notes: prismaNull,
+    });
   });
 });
 

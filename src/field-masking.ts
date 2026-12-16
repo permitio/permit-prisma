@@ -23,7 +23,7 @@ export interface DataModelField {
   type: string;
 }
 
-/** The part of Prisma's runtime data model that filtering and masking read. */
+/** The part of Prisma's runtime data model that checks, filtering and masking read. */
 export interface DataModel {
   models: Record<string, { fields: readonly DataModelField[] }>;
 }
@@ -73,14 +73,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * Reads Prisma's runtime data model from a client.
  *
- * @throws Error when the client has none, which filtering and masking cannot work without.
+ * @throws Error when the client has none, which checks, filtering and masking can't work without.
  */
 export function readDataModel(client: unknown): DataModel {
   const dataModel = isRecord(client) ? client["_runtimeDataModel"] : undefined;
   if (!isRecord(dataModel) || !isRecord(dataModel["models"])) {
     throw new Error(
-      "enableDataFiltering and fieldMasking need Prisma's runtime data model, which this Prisma " +
-        "Client does not expose. Use @prisma/client 6 or 7.",
+      "enableAutomaticChecks and fieldMasking need Prisma's runtime data model, which this " +
+        "Prisma Client does not expose. Use @prisma/client 6 or 7.",
     );
   }
   return dataModel as unknown as DataModel;

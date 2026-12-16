@@ -115,6 +115,32 @@ describe("automatic checks against PostgreSQL", () => {
     ).resolves.toStrictEqual({ count: 0 });
   });
 
+  it("reads the value of an equals filter, and no value from any other filter", async () => {
+    const { medicalRecord } = prisma.$forUser(cardiologist);
+    const equals = "cardiology";
+
+    await expect(
+      medicalRecord.findMany({ where: { id: { equals: 1 }, department: { equals } } }),
+    ).resolves.toHaveLength(1);
+    await expect(
+      medicalRecord.findMany({ where: { department: { equals, mode: "insensitive" } } }),
+    ).rejects.toThrow(PermitError);
+    await expect(
+      medicalRecord.findMany({ where: { department: { in: ["cardiology", "oncology"] } } }),
+    ).rejects.toThrow(PermitError);
+    await expect(
+      medicalRecord.findMany({
+        where: { department: { equals: base.medicalRecord.fields.department } },
+      }),
+    ).rejects.toThrow(PermitError);
+    expect(pdp.bodies.map((body) => (JSON.parse(body) as Check).resource)).toMatchObject([
+      { key: "1", attributes: { id: 1, department: "cardiology" } },
+      { type: "medical_record", tenant: "default" },
+      { type: "medical_record", tenant: "default" },
+      { type: "medical_record", tenant: "default" },
+    ]);
+  });
+
   it("does not take another value of where for the record's key", async () => {
     await base.comment.deleteMany();
     await base.comment.createMany({

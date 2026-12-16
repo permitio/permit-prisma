@@ -101,10 +101,24 @@ function testClient(definition: ExtensionDefinition): TestClient {
   };
 }
 
+function scalarFields(fields: Record<string, string>) {
+  return {
+    fields: Object.entries(fields).map(([name, type]) => ({ name, kind: "scalar", type })),
+  };
+}
+
+const blogModel: DataModel = {
+  models: {
+    Document: scalarFields({ id: "String", title: "String" }),
+    BlogPost: scalarFields({ id: "String", title: "String", status: "String" }),
+    Transfer: scalarFields({ id: "BigInt", limit: "BigInt", amount: "BigInt" }),
+  },
+};
+
 function extension(
   options: Omit<PermitExtensionConfig, "permitConfig"> = {},
   debug = false,
-  dataModel?: DataModel,
+  dataModel: DataModel | undefined = blogModel,
 ): TestClient & { definition: ExtensionDefinition } {
   const factory = createPermitClientExtension({
     permitConfig: { token: "test-token", pdp: "http://localhost:7766", debug },
@@ -120,8 +134,7 @@ function extension(
 
 /** An extension with data filtering on, and a Document model whose `id` has the given type. */
 function filtering(idType = "String", options: Omit<PermitExtensionConfig, "permitConfig"> = {}) {
-  const fields = [{ name: "id", kind: "scalar", type: idType }];
-  const models = { Document: { fields }, Log: { fields } };
+  const models = { Document: scalarFields({ id: idType }), Log: scalarFields({ id: idType }) };
   return extension({ enableDataFiltering: true, ...options }, false, { models });
 }
 
@@ -138,6 +151,17 @@ describe(createPermitClientExtension, () => {
 
       expect(query).toHaveBeenCalledWith({ where: { id: "1" } });
       expect(sdk.check).not.toHaveBeenCalled();
+    });
+
+    it("refuses a client without a data model, which tells a field's values from filters", () => {
+      const factory = createPermitClientExtension({
+        permitConfig: { token: "test-token", pdp: "http://localhost:7766" },
+        enableAutomaticChecks: true,
+      }) as unknown as (client: object) => unknown;
+
+      expect(() => factory({ $extends: (value: unknown) => value })).toThrow(
+        "enableAutomaticChecks and fieldMasking need Prisma's runtime data model",
+      );
     });
 
     it("refuses the query when no user is set", async () => {
@@ -462,12 +486,6 @@ describe(createPermitClientExtension, () => {
 
       expect(result).toStrictEqual([]);
       expect(query).not.toHaveBeenCalled();
-    });
-
-    it("refuses a client without a data model, so ids can't go out with the wrong type", () => {
-      expect(() => extension({ enableDataFiltering: true })).toThrow(
-        "enableDataFiltering and fieldMasking need Prisma's runtime data model",
-      );
     });
 
     it("fails the query when the permission lookup fails", async () => {

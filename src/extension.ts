@@ -19,10 +19,9 @@ import {
 import type { DataModel, MaskingContext } from "#src/field-masking.js";
 import { logger } from "#src/logger.js";
 import {
-  createResourceObject,
+  checksOf,
   getResourceIdForSync,
   mapModelToResourceType,
-  mapOperationToAction,
   toRecordIds,
 } from "#src/prisma-mapping.js";
 import type { QueryArgs } from "#src/prisma-mapping.js";
@@ -44,7 +43,7 @@ interface ExtensionState {
   config: PermitExtensionConfig;
   permitClient: PermitClient;
   users: UserContext;
-  /** The types of the models' `id` fields, for `enableDataFiltering`. */
+  /** The fields of the models and their types, for `enableAutomaticChecks`. */
   dataModel: DataModel | undefined;
   masking: MaskingContext | undefined;
 }
@@ -88,22 +87,22 @@ function enforce(config: PermitExtensionConfig, allowed: boolean, denial: string
 
 /** Asks the PDP whether the user may run the operation, and throws if not. */
 async function enforceOperation(
-  { config, permitClient }: ExtensionState,
+  { config, permitClient, dataModel }: ExtensionState,
   user: User,
-  { model, operation, args }: Omit<OperationParams, "query">,
+  { model, operation, args }: OperationParams,
 ): Promise<void> {
-  const action = mapOperationToAction(operation);
-  const resourceType = mapModelToResourceType(model, config.resourceTypeMapping);
-  const resource = {
-    ...createResourceObject(resourceType, operation, args),
-    tenant: tenantOf(config),
-  };
-  enforce(
-    config,
-    await permitClient.check(user, action, resource),
-    `Permission denied: User ${userKey(user)} is not allowed to perform ${action} operation ` +
-      `on ${resourceLabel(resource)} resource`,
-  );
+  const type = mapModelToResourceType(model, config.resourceTypeMapping);
+  const fields = dataModel?.models[model]?.fields ?? [];
+  for (const { action, ...described } of checksOf(operation, args, fields)) {
+    const resource = { type, ...described, tenant: tenantOf(config) };
+    enforce(
+      config,
+      // oxlint-disable-next-line eslint/no-await-in-loop -- a denial makes the next check needless
+      await permitClient.check(user, action, resource),
+      `Permission denied: User ${userKey(user)} is not allowed to perform ${action} operation ` +
+        `on ${resourceLabel(resource)} resource`,
+    );
+  }
 }
 
 /** The `attributes` field of a returned record, the attributes a synced instance gets. */
@@ -176,15 +175,7 @@ async function checkAndRun(
     return filterFindMany(state, user, params);
   }
 
-  await enforceOperation(state, user, { model, operation, args });
-  if (operation === "upsert") {
-    // It creates the record if there is none, which takes the permission to create.
-    await enforceOperation(state, user, {
-      model,
-      operation: "create",
-      args: { data: args["create"] },
-    });
-  }
+  await enforceOperation(state, user, params);
 
   const result = await query(args);
   if (
@@ -346,7 +337,8 @@ function maskingContext(
  * @param config - The Permit connection and which checks, filters, syncs and masks to run.
  * @returns The extension, for `prisma.$extends(...)`.
  * @throws TypeError when `permitConfig` has a token or URL the Permit SDK rejects.
- * @throws Error from `$extends` when `fieldMasking` names a model or field the schema lacks.
+ * @throws Error from `$extends` when the client has no data model to check, filter or mask by,
+ * and when `fieldMasking` names a model or field the schema lacks.
  */
 export function createPermitClientExtension(config: PermitExtensionConfig) {
   const permitClient = new PermitClient(config.permitConfig);
@@ -357,7 +349,7 @@ export function createPermitClientExtension(config: PermitExtensionConfig) {
       config,
       permitClient,
       users,
-      dataModel: config.enableDataFiltering === true ? readDataModel(client) : undefined,
+      dataModel: config.enableAutomaticChecks === true ? readDataModel(client) : undefined,
       masking: maskingContext(config, client),
     };
     const extend = (currentUser: () => User | undefined) => {
