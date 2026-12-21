@@ -159,7 +159,7 @@ jobs:
       # fork, and its findings would belong to the PR's merge ref, not main.
       - name: Upload the findings to code scanning
         if: github.event_name != 'pull_request'
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: ${{ runner.temp }}/gitleaks.sarif
           category: gitleaks
