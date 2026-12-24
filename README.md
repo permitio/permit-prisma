@@ -1,5 +1,11 @@
 # Fine-Grained Authorization for Prisma ORM
 
+> [!IMPORTANT]
+> **This repository has moved to [permitio/integrations](https://github.com/permitio/integrations/tree/main/permit-prisma).** It is archived and gets no
+> more updates. The package is still called `@permitio/permit-prisma`, and new versions are released from the
+> `permit-prisma` folder there. Open issues and pull requests in
+> [permitio/integrations](https://github.com/permitio/integrations).
+
 Permit Prisma (`@permitio/permit-prisma`) is a Prisma Client extension that integrates Permit.io's fine-grained access control into your database queries. It enables role-based, attribute-based, and relationship-based access checks (RBAC, ABAC, ReBAC) directly through the Prisma Client, securing your application at the data layer. The extension checks each query on a model against the policies you define in Permit.io before the query runs.
 
 The extension implements four capabilities:
