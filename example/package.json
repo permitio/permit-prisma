@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.11",
-    "prisma": "7.10.1",
+    "prisma": "8.0.1",
     "typescript": "7.0.2"
   },
   "overrides": {
